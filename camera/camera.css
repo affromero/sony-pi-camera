@@ -70,6 +70,9 @@ dialog{border:0;padding:0;border-radius:14px;width:min(1100px,calc(100vw - 32px)
 [data-sidedoor] .control select{min-width:0;margin:0;padding:6px}
 [data-sidedoor] .control small,[data-sidedoor] .control .setting-error{grid-column:1/-1}
 [data-sidedoor] .control .setting-error:empty{display:none}
-.scheduled-badge{display:table;margin:.35rem 0;padding:.15rem .5rem;border-radius:999px;background:#e6eefc;color:#23487a;font-size:.75rem;font-weight:650}
+.photo .photo-view{position:relative;overflow:hidden;border-radius:6px}
+.capture-ribbon{position:absolute;right:-29px;bottom:13px;width:108px;padding:3px 0;transform:rotate(-45deg);background:#334155;color:#fff;font-size:10px;font-weight:700;line-height:1.2;text-align:center;white-space:nowrap;pointer-events:none}
+.capture-ribbon[data-kind="sunrise"]{background:#f9c779;color:#402509}
+.capture-ribbon[data-kind="sunset"]{background:#633458;color:#fff}
 .preview-tools{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem .65rem}
 .preview-tools .secondary{justify-self:start}

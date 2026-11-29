@@ -517,14 +517,15 @@ function renderPhotos() {
       const download = document.createElement('button'); download.textContent = 'Download'; download.title = 'Download the original photo file'; download.onclick = () => downloadPhoto(name).catch(error => { $('status').textContent = error.message; });
       const remove = document.createElement('button'); remove.className = 'delete'; remove.textContent = 'Delete'; remove.title = 'Delete this saved copy from the Pi'; remove.onclick = async () => { if (confirm(`Delete ${name} from the Pi?`)) { try { await post('/api/delete',{name}); await photos(); } catch (error) { $('status').textContent = error.message; } } };
       const size = document.createElement('small'); size.textContent = fileSize(bytes);
-      item.append(view, filename);
       if (scheduled) {
         const badge = document.createElement('span');
-        badge.className = 'scheduled-badge';
-        badge.textContent = 'Scheduled';
-        item.append(badge);
+        badge.className = 'capture-ribbon';
+        badge.dataset.kind = scheduled;
+        badge.textContent = {sunrise:'Sunrise', sunset:'Sunset', fixed:'Fixed time'}[scheduled] || 'Scheduled';
+        view.append(badge);
+        view.setAttribute('aria-label', `Open ${name} at full resolution. ${badge.textContent} capture.`);
       }
-      item.append(time,size,document.createElement('br'),download,remove); grid.append(item);
+      item.append(view,filename,time,size,document.createElement('br'),download,remove); grid.append(item);
     }
 }
 async function photos() {

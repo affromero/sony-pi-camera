@@ -531,7 +531,7 @@ class CameraTest(unittest.TestCase):
             entry = next(
                 item for item in json.load(response) if item["name"] == name
             )
-            self.assertTrue(entry["scheduled"])
+            self.assertEqual(entry["scheduled"], "scheduled")
 
     def test_delete_requires_same_origin_and_deletes_selected_photo(self):
         with self.assertRaises(urllib.error.HTTPError) as error:

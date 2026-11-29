@@ -122,6 +122,24 @@ def solar_occurrences(settings: dict, now: datetime) -> list[list[datetime]]:
     return result
 
 
+def capture_rule(settings: dict, triggered_at: datetime) -> str:
+    if not settings["enabled"]:
+        return "scheduled"
+    earliest = triggered_at - timedelta(seconds=5)
+    local = triggered_at.astimezone(ZoneInfo(settings["timezone"]))
+    kinds = set()
+    if local.second < 5 and local.strftime("%H:%M") in settings["times"]:
+        kinds.add("fixed")
+    for rule, occurrences in zip(
+        settings.get("solar", []),
+        solar_occurrences(settings, earliest),
+        strict=True,
+    ):
+        if any(at <= triggered_at for at in occurrences):
+            kinds.add(rule["event"])
+    return kinds.pop() if len(kinds) == 1 else "scheduled"
+
+
 def calendar_hash(entries: list[str]) -> str:
     return sha256("\n".join(entries).encode()).hexdigest()
 
@@ -401,6 +419,16 @@ def serve(user: str) -> None:
                     msg = json.loads(line)
                     if msg == {"action": "read"}:
                         response = schedule_response(unit, state(unit))
+                    elif isinstance(msg, dict) and set(msg) == {
+                        "triggerMicros"
+                    }:
+                        micros = msg["triggerMicros"]
+                        if type(micros) is not int or not 0 < micros < 10**16:
+                            raise ValueError("Invalid capture trigger time.")
+                        at = datetime.fromtimestamp(0, UTC) + timedelta(
+                            microseconds=micros
+                        )
+                        response = {"kind": capture_rule(state(unit), at)}
                     elif msg == {"action": "test"}:
                         capture = unit.removesuffix(".timer") + ".service"
                         ctl("start", "--no-block", capture)

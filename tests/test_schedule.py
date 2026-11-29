@@ -13,6 +13,30 @@ UNIT = "sony-pi-capture@operator.timer"
 
 
 class ScheduleTest(unittest.TestCase):
+    def test_capture_badges_follow_the_rule_at_trigger_time(self):
+        settings = {
+            "enabled": True,
+            "timezone": "UTC",
+            "times": ["07:00"],
+            "location": {"latitude": 41.88, "longitude": -87.63},
+            "solar": [
+                {"event": "sunrise", "offset": 30},
+                {"event": "sunset", "offset": -15},
+            ],
+        }
+        now = datetime(2026, 11, 29, tzinfo=UTC)
+        sunrise, sunset = schedule.solar_occurrences(settings, now)
+        for triggered, kind in (
+            (sunrise[0] + timedelta(seconds=1), "sunrise"),
+            (sunset[0] + timedelta(seconds=1), "sunset"),
+            (now.replace(hour=7, second=1), "fixed"),
+            (now.replace(hour=8), "scheduled"),
+        ):
+            with self.subTest(kind=kind):
+                self.assertEqual(
+                    schedule.capture_rule(settings, triggered), kind
+                )
+
     def test_tomorrow_sun_uses_the_camera_date(self):
         settings = {
             "timezone": "America/Chicago",

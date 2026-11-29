@@ -339,17 +339,16 @@ def gallery_details(root):
             except FileNotFoundError:
                 continue
             if stat.S_ISREG(info.st_mode):
+                badge = re.fullmatch(
+                    r"\d{8}-\d{6}-[0-9a-f]{8}-(scheduled|sunrise|sunset|fixed)(?:-framed)?\.[A-Za-z0-9]+",
+                    name,
+                )
                 entries.append(
                     {
                         "name": prefix + name,
                         "saved": info.st_mtime,
                         "bytes": info.st_size,
-                        "scheduled": bool(
-                            re.fullmatch(
-                                r"\d{8}-\d{6}-[0-9a-f]{8}-scheduled(?:-framed)?\.[A-Za-z0-9]+",
-                                name,
-                            )
-                        ),
+                        "scheduled": badge.group(1) if badge else False,
                     }
                 )
     return sorted(entries, key=lambda entry: entry["saved"], reverse=True)
@@ -404,7 +403,10 @@ def preserve_shutter_focus() -> Generator[None, None, None]:
 
 
 def capture_photo(
-    expected: dict | None, *, scheduled: bool = False
+    expected: dict | None,
+    *,
+    scheduled: bool = False,
+    trigger_micros: object = None,
 ) -> list[str]:
     state = viewport(command("--get-config", "d22f", "--get-config", "d230"))
     if expected is not None and (
@@ -420,8 +422,6 @@ def capture_photo(
     ):
         raise ValueError("Select JPEG or RAW + JPEG for a magnified capture.")
     name = time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(4)
-    if scheduled:
-        name += "-scheduled"
     with tempfile.TemporaryDirectory(prefix=".capture-", dir=PHOTOS) as tmp:
         directory = Path(tmp)
         # The Sony capture command half-presses the shutter before exposure.
@@ -454,15 +454,36 @@ def capture_photo(
             target = directory / (name + "-framed.jpg")
             save_framed_jpeg(jpeg, target, state)
             files = [target]
+        badge = capture_badge(trigger_micros) if scheduled else None
+        saved = []
         for path in files:
-            path.replace(PHOTOS / path.name)
-        return [p.name for p in files]
+            filename = (
+                name + "-" + badge + path.name[len(name) :]
+                if badge
+                else path.name
+            )
+            path.replace(PHOTOS / filename)
+            saved.append(filename)
+        return saved
 
 
-def schedule_request(message: dict) -> dict:
+def capture_badge(trigger_micros: object) -> str:
+    if type(trigger_micros) is int:
+        try:
+            kind = schedule_request(
+                {"triggerMicros": trigger_micros}, timeout=3
+            ).get("kind")
+            if kind in ("sunrise", "sunset", "fixed"):
+                return kind
+        except (OSError, RuntimeError, ValueError) as exc:
+            print(f"Capture rule unavailable: {exc}", flush=True)
+    return "scheduled"
+
+
+def schedule_request(message: dict, *, timeout: int = 120) -> dict:
     user = pwd.getpwuid(os.getuid()).pw_name
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-        client.settimeout(120)
+        client.settimeout(timeout)
         try:
             client.connect(f"/run/sony-pi-schedule-{user}.sock")
         except OSError as exc:
@@ -859,6 +880,7 @@ class Handler(BaseHTTPRequestHandler):
                     files = capture_photo(
                         data.get("viewport"),
                         scheduled=path.endswith("/scheduled"),
+                        trigger_micros=data.get("triggerMicros"),
                     )
                 self.send({"ok": True, "files": files})
             elif path == "/api/magnifier":

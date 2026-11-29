@@ -201,9 +201,10 @@ function renderPhotos(entries) {
     actions.className = 'photo-actions';
     if (scheduled) {
       const badge = document.createElement('span');
-      badge.className = 'scheduled-badge';
-      badge.textContent = 'Scheduled';
-      actions.append(badge);
+      badge.className = 'capture-ribbon';
+      badge.dataset.kind = scheduled;
+      badge.textContent = {sunrise:'Sunrise', sunset:'Sunset', fixed:'Fixed time'}[scheduled] || 'Scheduled';
+      thumb.append(badge);
     }
     actions.append(size);
     row.append(link, actions);

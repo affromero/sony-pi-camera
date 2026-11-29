@@ -59,7 +59,13 @@ def log_advice(port: int, token: str, state_dir: Path) -> None:
         print("AI advice:", json.dumps(advice), flush=True)
 
 
-def capture(port: int, token: str, *, scheduled: bool) -> list[str]:
+def capture(
+    port: int,
+    token: str,
+    *,
+    scheduled: bool,
+    trigger_micros: int | None = None,
+) -> list[str]:
     retry_until = time.monotonic() + 60
     while True:
         connection = HTTPConnection("127.0.0.1", port, timeout=240)
@@ -67,7 +73,7 @@ def capture(port: int, token: str, *, scheduled: bool) -> list[str]:
             connection.request(
                 "POST",
                 "/api/capture/scheduled" if scheduled else "/api/capture",
-                body=b"{}",
+                body=json.dumps({"triggerMicros": trigger_micros}),
                 headers={
                     "Content-Type": "application/json",
                     "Origin": f"http://127.0.0.1:{port}",
@@ -101,7 +107,12 @@ def capture(port: int, token: str, *, scheduled: bool) -> list[str]:
 
 
 def run(
-    config_dir: Path, port: int, state_dir: Path | None, *, scheduled: bool
+    config_dir: Path,
+    port: int,
+    state_dir: Path | None,
+    *,
+    scheduled: bool,
+    trigger_micros: int | None = None,
 ) -> list[str]:
     token = (config_dir / "camera-token").read_text().strip()
     if state_dir is not None:
@@ -140,19 +151,25 @@ def run(
                         file=sys.stderr,
                         flush=True,
                     )
-    return capture(port, token, scheduled=scheduled)
+    return capture(
+        port, token, scheduled=scheduled, trigger_micros=trigger_micros
+    )
 
 
 if __name__ == "__main__":
     try:
         state_dir = os.getenv("STATE_DIRECTORY")
         trigger = os.getenv("TRIGGER_UNIT", "")
+        micros = os.getenv("TRIGGER_TIMER_REALTIME_USEC", "")
         files = run(
             Path.home() / ".config/sony-pi-camera",
             int(os.getenv("PI_CAMERA_PORT", "8765")),
             Path(state_dir) if state_dir else None,
             scheduled=trigger.startswith("sony-pi-capture@")
             and trigger.endswith(".timer"),
+            trigger_micros=int(micros)
+            if micros.isascii() and micros.isdecimal() and len(micros) <= 16
+            else None,
         )
         print("Saved", ", ".join(files))
     except subprocess.TimeoutExpired:
