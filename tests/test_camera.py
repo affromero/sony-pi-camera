@@ -211,7 +211,11 @@ class CameraTest(unittest.TestCase):
             'if [ "$(dd bs=1 count=1 2>/dev/null)" = Y ]; then '
             'printf "%s\\n" "$3" > "$HOME/focus-mode"; '
             'printf "%s\\n" "$3"; fi;;\n'
-            '--keep) touch "$HOME/shutter"; out="${4%.%C}"; '
+            '--keep) if [ -f "$HOME/usb-open-timeout" ]; then '
+            'rm "$HOME/usb-open-timeout"; '
+            "printf '%s\\n' 'Error: Custom { kind: Other, "
+            'error: "USB session open failed (-10)" }\' >&2; exit 1; fi; '
+            'touch "$HOME/shutter"; out="${4%.%C}"; '
             'cat "$HOME/focus-mode" > "$HOME/focus-at-shutter"; '
             'while [ -e "$HOME/hold-shutter" ]; do sleep 0.02; done; '
             'cp "$HOME/original.jpg" "$out.jpg";;\n'
@@ -494,9 +498,13 @@ class CameraTest(unittest.TestCase):
         with self.request("/api/photos/" + name, self.token) as response:
             self.assertEqual(response.read(), saved.read_bytes())
 
-    def test_scheduled_job_saves_a_gallery_photo(self):
+    def test_scheduled_job_saves_a_gallery_photo_after_usb_open_timeout(self):
         (self.home / "viewport").write_text("Current: 0\nCurrent: 20971734")
         Image.new("RGB", (72, 48)).save(self.home / "original.jpg")
+        (self.home / "usb-open-timeout").touch()
+        self.addCleanup(
+            (self.home / "usb-open-timeout").unlink, missing_ok=True
+        )
         job = subprocess.run(
             [sys.executable, str(SERVER.with_name("scheduled_capture.py"))],
             env=dict(
@@ -508,9 +516,10 @@ class CameraTest(unittest.TestCase):
             check=True,
             capture_output=True,
             text=True,
-            timeout=10,
+            timeout=15,
         )
-        name = job.stdout.strip().removeprefix("Saved ")
+        self.assertIn("USB session open timed out. Retrying", job.stdout)
+        name = job.stdout.splitlines()[-1].removeprefix("Saved ")
         self.assertEqual(
             (self.home / "focus-at-shutter").read_text().strip(), "Automatic"
         )

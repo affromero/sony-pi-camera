@@ -9,6 +9,9 @@ from http.client import HTTPConnection
 from pathlib import Path
 
 MAX_ADVICE_INPUT = 3 * 1024 * 1024
+USB_OPEN_TIMEOUT = (
+    'Error: Custom { kind: Other, error: "USB session open failed (-10)" }'
+)
 
 
 def advice_input(port: int, token: str) -> bytes:
@@ -57,7 +60,8 @@ def log_advice(port: int, token: str, state_dir: Path) -> None:
 
 
 def capture(port: int, token: str, *, scheduled: bool) -> list[str]:
-    for attempt in range(13):
+    retry_until = time.monotonic() + 60
+    while True:
         connection = HTTPConnection("127.0.0.1", port, timeout=240)
         try:
             connection.request(
@@ -74,13 +78,26 @@ def capture(port: int, token: str, *, scheduled: bool) -> list[str]:
             result = json.loads(response.read())
             if response.status == 200 and result.get("files"):
                 return result["files"]
-            if response.status != 409:
-                raise RuntimeError(result.get("error", "Capture failed"))
+            error = result.get("error", "Capture failed")
+            # The Rust worker opens USB before issuing any shutter command.
+            usb_timeout = response.status == 503 and error == USB_OPEN_TIMEOUT
+            if response.status != 409 and not usb_timeout:
+                raise RuntimeError(error)
         finally:
             connection.close()
-        if attempt < 12:
-            time.sleep(5)
-    raise RuntimeError("The camera was busy for one minute")
+        if time.monotonic() + 5 > retry_until:
+            reason = (
+                "USB session open timed out" if usb_timeout else "Camera busy"
+            )
+            raise RuntimeError(
+                f"{reason}. Scheduled capture retries exhausted."
+            )
+        if usb_timeout:
+            print(
+                "USB session open timed out. Retrying before exposure.",
+                flush=True,
+            )
+        time.sleep(5)
 
 
 def run(
