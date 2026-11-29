@@ -186,6 +186,14 @@ The rear LCD is controlled on the camera. Enable **Monitor Off** under **Camera 
 
 To add a reusable family password, run the viewer's `setup-family` command with the same state directory as the admin setup and supply a separate password on stdin. Restart the viewer afterward. On the shared hostname, enter either password and select **Sign in**. The family password opens the live preview and gallery.
 
+For a link that always opens the read-only viewer, set `FAMILY_VIEWER_ORIGIN`
+to a separate HTTPS origin in `/etc/sony-pi-viewer-USER.conf`. Set
+`FAMILY_DASHBOARD_ORIGIN` to the HTTPS dashboard origin to show a **Back to
+Pi dashboard** link. Route the family hostname to
+`unix:/run/sony-camera-public-USER/family.sock` and restart both viewer
+services. This hostname accepts the camera family password and passkeys
+saved on that hostname.
+
 New admin and family sign-ins stay signed in on the same browser for 30 days. Signing out ends the session immediately. The cookie contains a session token.
 
 ### Password-free viewer on local Wi-Fi
