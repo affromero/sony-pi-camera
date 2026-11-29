@@ -29,7 +29,10 @@ export function createRelay(socketPath) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const socket = join(process.env.RUNTIME_DIRECTORY, 'viewer.sock');
-  const relay = createRelay(process.argv[2]);
-  relay.listen(socket, async () => { await chmod(socket, 0o666); });
+  for (const [target, name] of [[process.argv[2], 'viewer.sock'], [process.argv[3], 'family.sock']]) {
+    if (!target) continue;
+    const socket = join(process.env.RUNTIME_DIRECTORY, name);
+    const relay = createRelay(target);
+    relay.listen(socket, async () => { await chmod(socket, 0o666); });
+  }
 }

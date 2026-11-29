@@ -141,6 +141,24 @@ test('serves admins and read-only invitees on the same hostname', { timeout: 800
     method: 'POST', body: {}, cookie: family.cookie, site: 'https://wrong.example.test',
   })).status, 403);
   assert.equal((await get('/session', family.cookie)).data.role, 'viewer');
+  const familyOrigin = 'https://family-camera.example.test';
+  const dashboardOrigin = 'https://dashboard.example.test';
+  const familyViewer = await createViewer({
+    origin: familyOrigin, directory, camera, mode: 'guest', dashboardOrigin,
+  });
+  t.after(() => familyViewer.close());
+  const familyPort = await listen(familyViewer);
+  const familyCall = (path, options = {}) => call(familyPort, path, {
+    host: new URL(familyOrigin).host, site: familyOrigin, ...options,
+  });
+  assert.match((await familyCall('/')).data.toString(), /href="https:\/\/dashboard\.example\.test\/">Back to Pi dashboard/);
+  assert.doesNotMatch((await get('/')).data.toString(), /Back to Pi dashboard/);
+  assert.equal((await familyCall('/session', { cookie: owner.cookie })).status, 403);
+  const familyOnly = await familyCall('/access/login', { method: 'POST', body: { password: familyPassword } });
+  assert.equal(familyOnly.status, 200);
+  assert.equal((await familyCall('/session', { cookie: familyOnly.cookie })).data.role, 'viewer');
+  assert.equal((await familyCall('/controls', { cookie: familyOnly.cookie })).status, 404);
+  assert.equal((await get('/session', owner.cookie)).data.role, 'admin');
   assert.equal((await get('/photos', family.cookie)).status, 200);
   assert.equal((await get('/controls', family.cookie)).status, 403);
   assert.equal((await post('/capture', {}, family.cookie)).status, 403);

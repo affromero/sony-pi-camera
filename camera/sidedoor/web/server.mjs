@@ -131,7 +131,9 @@ export async function initializeFamily(directory, password) {
   });
 }
 
-export async function createViewer({ origin, directory, mode = 'admin', inviteOrigin = origin, camera, lanNetwork, lanAddress }) {
+export async function createViewer({
+  origin, directory, mode = 'admin', inviteOrigin = origin, camera, lanNetwork, lanAddress, dashboardOrigin,
+}) {
   const lan = mode === 'lan';
   const guest = mode === 'guest' || lan;
   const shared = mode === 'shared';
@@ -139,6 +141,9 @@ export async function createViewer({ origin, directory, mode = 'admin', inviteOr
   if (publicUrl.protocol !== (lan ? 'http:' : 'https:') || publicUrl.origin !== origin ||
       !camera || (lan && !lanNetwork))
     throw new Error('Invalid viewer configuration');
+  if (dashboardOrigin && (mode !== 'guest' || !/^https:\/\/[a-z0-9.-]+(?::\d+)?$/.test(dashboardOrigin) ||
+      new URL(dashboardOrigin).origin !== dashboardOrigin))
+    throw new Error('Invalid dashboard origin');
   if (!liveViewers.has(camera)) liveViewers.set(camera, new Set());
   const watching = liveViewers.get(camera);
   const allowedHosts = new Set([publicUrl.host]);
@@ -345,7 +350,11 @@ export async function createViewer({ origin, directory, mode = 'admin', inviteOr
         const guestAttr = guest ? ' data-guest' : '';
         const lanAttr = lan ? ' data-lan' : '';
         const familyAttr = !lan && familyEnabled && (guest || shared) ? ' data-family' : '';
-        return send(response, 200, body.toString().replace('<body>', `<body${guestAttr}${familyAttr}${lanAttr}>`), type);
+        const backLink = dashboardOrigin
+          ? `<p><a href="${dashboardOrigin}/">Back to Pi dashboard</a></p>` : '';
+        const page = body.toString().replace('<body>', `<body${guestAttr}${familyAttr}${lanAttr}>`)
+          .replace('<!-- dashboard-return -->', backLink);
+        return send(response, 200, page, type);
       }
       return send(response, 200, body, type);
     }
@@ -511,7 +520,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const options = { directory, camera };
     const adminOrigin = process.env.ADMIN_ORIGIN;
     const viewerOrigin = process.env.VIEWER_ORIGIN;
+    const familyOrigin = process.env.FAMILY_VIEWER_ORIGIN;
     const shared = adminOrigin === viewerOrigin;
+    if (familyOrigin && [adminOrigin, viewerOrigin].includes(familyOrigin))
+      throw new Error('The family-only viewer needs a separate origin');
     if (!shared) {
       const admin = await createViewer({ ...options, origin: adminOrigin, inviteOrigin: viewerOrigin });
       admin.listen(join(process.env.RUNTIME_DIRECTORY, 'admin.sock'));
@@ -519,6 +531,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const broker = await createViewer({ ...options, origin: viewerOrigin, mode: shared ? 'shared' : 'guest' });
     const brokerPath = join(process.env.RUNTIME_DIRECTORY, 'guest.sock');
     broker.listen(brokerPath, async () => { await chmod(brokerPath, 0o660); });
+    if (familyOrigin) {
+      const family = await createViewer({
+        ...options, mode: 'guest', origin: familyOrigin, dashboardOrigin: process.env.FAMILY_DASHBOARD_ORIGIN,
+      });
+      const familyPath = join(process.env.RUNTIME_DIRECTORY, 'family.sock');
+      family.listen(familyPath, async () => { await chmod(familyPath, 0o660); });
+    }
     const lanOrigin = process.env.LAN_VIEWER_ORIGIN;
     if (lanOrigin)
       void startLanViewer(options, lanOrigin, process.env.LAN_VIEWER_CIDR);
