@@ -285,6 +285,11 @@ export async function createViewer({
       if (cookies.length) response.setHeader('Set-Cookie', cookies);
       if (action === 'issue-invitation' && result.ok)
         return send(response, result.status, { ...(await result.json()), origin: inviteOrigin });
+      if (result.ok && (action === 'register-options' || action === 'authentication-options')) {
+        const ceremony = await result.json();
+        ceremony.options.hints = ['client-device'];
+        return send(response, result.status, ceremony);
+      }
       send(response, result.status, Buffer.from(await result.arrayBuffer()), 'application/json');
     } finally {
       if (check) checkingPassword = false;

@@ -325,6 +325,8 @@ function fileSize(bytes) {
   return (bytes / 1000000).toFixed(1) + ' MB';
 }
 let originalRequest;
+const photoCache = new Map();
+const photoCacheLifetime = 3 * 60 * 1000;
 function photoProgress(received, total) {
   const bar = $('load-progress');
   if (total > 0) {
@@ -337,7 +339,7 @@ function photoProgress(received, total) {
     $('load-bytes').textContent = fileSize(received);
   }
 }
-async function openPhoto(name, bytes) {
+async function openPhoto(name, bytes, saved) {
   $('modal-photo').parentElement.classList.remove('actual-size');
   $('modal-zoom').disabled = true;
   $('modal-zoom').textContent = '100%';
@@ -350,25 +352,39 @@ async function openPhoto(name, bytes) {
   $('modal-status').hidden = true;
   $('photo-loading').hidden = false;
   photoProgress(0, bytes);
+  if (modalUrl) URL.revokeObjectURL(modalUrl);
+  modalUrl = null;
   $('modal-photo').removeAttribute('src'); $('photo-dialog').showModal();
   const img = $('modal-photo');
   const encoded = encodeURIComponent(name);
   const display = /\.(jpe?g|png|webp)$/i.test(name);
+  const cacheKey = JSON.stringify([name, bytes, saved]);
   try {
-    const response = await api(display ? `/api/photos/${encoded}?display=1` : `/api/thumbnail/${encoded}`, {signal:request.signal});
-    const total = Number(response.headers.get('Content-Length'));
-    const reader = response.body.getReader();
-    const chunks = [];
-    let received = 0;
-    while (true) {
-      const {done, value} = await reader.read();
-      if (request.signal.aborted || !$('photo-dialog').open) return;
-      if (done) break;
-      chunks.push(value);
-      received += value.byteLength;
-      photoProgress(received, total);
+    const cached = photoCache.get(cacheKey);
+    let blob = cached?.expires > Date.now() ? cached.blob : undefined;
+    const cacheHit = Boolean(blob);
+    if (!blob) {
+      const response = await api(display ? `/api/photos/${encoded}?display=1` : `/api/thumbnail/${encoded}`, {signal:request.signal});
+      const total = Number(response.headers.get('Content-Length'));
+      const reader = response.body.getReader();
+      const chunks = [];
+      let received = 0;
+      try {
+        while (true) {
+          const {done, value} = await reader.read();
+          if (request.signal.aborted || !$('photo-dialog').open) return;
+          if (done) break;
+          chunks.push(value);
+          received += value.byteLength;
+          photoProgress(received, total);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      blob = new Blob(chunks, {type:response.headers.get('Content-Type')});
     }
-    modalUrl = URL.createObjectURL(new Blob(chunks, {type:response.headers.get('Content-Type')}));
+    $('photo-loading').hidden = cacheHit;
+    modalUrl = URL.createObjectURL(blob);
     await new Promise((resolve, reject) => {
       const signal = request.signal;
       img.addEventListener('load', resolve, {once:true, signal});
@@ -376,7 +392,16 @@ async function openPhoto(name, bytes) {
       signal.addEventListener('abort', resolve, {once:true});
       img.src = modalUrl;
     });
-    if (request.signal.aborted) return;
+    if (request.signal.aborted || !$('photo-dialog').open) return;
+    if (!cacheHit) {
+      const entry = {blob, expires: Date.now() + photoCacheLifetime};
+      photoCache.delete(cacheKey);
+      photoCache.set(cacheKey, entry);
+      if (photoCache.size > 4) photoCache.delete(photoCache.keys().next().value);
+      setTimeout(() => {
+        if (photoCache.get(cacheKey)?.expires <= Date.now()) photoCache.delete(cacheKey);
+      }, photoCacheLifetime);
+    }
     $('modal-name').textContent = title + ' · ' + (display ? img.naturalWidth + ' × ' + img.naturalHeight : 'Embedded preview');
     $('modal-zoom').disabled = false;
   } catch {
@@ -388,7 +413,7 @@ async function openPhoto(name, bytes) {
   }
 }
 $('photo-dialog').addEventListener('click', event => { if (event.target === $('photo-dialog')) $('photo-dialog').close(); });
-$('photo-dialog').addEventListener('close', () => { originalRequest?.abort(); originalRequest = null; modalName = null; $('modal-photo').removeAttribute('src'); if (modalUrl) URL.revokeObjectURL(modalUrl); modalUrl = null; });
+$('photo-dialog').addEventListener('close', () => { if ($('photo-dialog').open) return; originalRequest?.abort(); originalRequest = null; modalName = null; $('modal-photo').removeAttribute('src'); if (modalUrl) URL.revokeObjectURL(modalUrl); modalUrl = null; });
 $('modal-close').onclick = () => $('photo-dialog').close();
 function togglePhotoZoom(event) {
   if ($('modal-zoom').disabled) return;
@@ -510,7 +535,7 @@ function renderPhotos() {
       const thumb = document.createElement('img'); thumb.alt = ''; thumb.loading = 'lazy';
       api(`/api/thumbnail/${encodeURIComponent(name)}`).then(r => r.blob()).then(blob => { if (thumb.isConnected) thumb.src = URL.createObjectURL(blob); }).catch(() => { thumb.remove(); });
       const view = document.createElement('button'); view.className = 'photo-view'; view.title = 'Open this photo at full resolution'; view.setAttribute('aria-label', `Open ${name} at full resolution`); view.append(thumb);
-      view.onclick = () => openPhoto(name, bytes);
+      view.onclick = () => openPhoto(name, bytes, saved);
       const filename = document.createElement('div'); filename.className = 'photo-name'; filename.textContent = name.split('/').pop();
       const date = new Date(saved * 1000);
       const time = document.createElement('time'); time.dateTime = date.toISOString(); time.textContent = 'Saved ' + stamp.format(date);
