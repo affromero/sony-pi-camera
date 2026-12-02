@@ -125,11 +125,13 @@ test('serves admins and read-only invitees on the same hostname', { timeout: 800
   const passkeyOptions = await post('/access/authentication-options', {});
   assert.equal(passkeyOptions.status, 200);
   assert.equal(passkeyOptions.data.options.rpId, 'camera.example.test');
+  assert.deepEqual(passkeyOptions.data.options.hints, ['client-device']);
   assert.match(passkeyOptions.headers['set-cookie'][0], /^__Host-sony-viewer_ceremony=.*HttpOnly.*Secure/);
   const owner = await signInForMonth('/access/login', password);
   const ownerPasskey = await post('/access/register-options', {}, owner.cookie);
   assert.equal(ownerPasskey.data.options.user.name, 'Camera admin');
   assert.equal(ownerPasskey.data.options.authenticatorSelection.userVerification, 'required');
+  assert.deepEqual(ownerPasskey.data.options.hints, ['client-device']);
   assert.equal((await get('/session', owner.cookie)).data.role, 'admin');
   assert.equal((await get('/ai', owner.cookie)).status, 200);
   assert.equal((await post('/access/login', { password: 'incorrect-camera-password' })).status, 401);

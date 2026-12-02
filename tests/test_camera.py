@@ -5,6 +5,7 @@ import io
 import json
 import os
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,7 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Thread
 from unittest import mock
 
 from PIL import Image
@@ -497,6 +499,82 @@ class CameraTest(unittest.TestCase):
                 )
         with self.request("/api/photos/" + name, self.token) as response:
             self.assertEqual(response.read(), saved.read_bytes())
+
+    def test_https_photo_display_streams_from_the_start_of_each_jpeg_range(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            cert, key = root / "localhost.crt", root / "localhost.key"
+            subprocess.run(
+                [
+                    "openssl",
+                    "req",
+                    "-x509",
+                    "-newkey",
+                    "rsa:2048",
+                    "-nodes",
+                    "-subj",
+                    "/CN=localhost",
+                    "-keyout",
+                    str(key),
+                    "-out",
+                    str(cert),
+                ],
+                check=True,
+                capture_output=True,
+            )
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(cert, key)
+            client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            client.check_hostname = False
+            client.verify_mode = ssl.CERT_NONE
+            frame = Image.new("RGB", (96, 64), "blue")
+            frame.save(root / "single.jpg")
+            frame.save(
+                root / "multi.jpg",
+                format="MPO",
+                append_images=[Image.new("RGB", (24, 16), "red")],
+            )
+            with (
+                camera.CameraHTTPServer(
+                    ("127.0.0.1", 0), (), "https"
+                ) as server,
+                mock.patch.object(camera, "PHOTOS", root),
+                mock.patch.object(camera, "TOKEN", self.token, create=True),
+            ):
+                address = f"localhost:{server.server_port}"
+                server.allowed_hosts = (address,)
+                server.socket = context.wrap_socket(
+                    server.socket, server_side=True
+                )
+                worker = Thread(target=server.serve_forever)
+                worker.start()
+                try:
+                    for name in ("single.jpg", "multi.jpg"):
+                        with self.subTest(name=name):
+                            request = urllib.request.Request(
+                                f"https://{address}/api/photos/{name}?display=1",
+                                headers={"X-Camera-Token": self.token},
+                            )
+                            with urllib.request.urlopen(
+                                request, context=client, timeout=5
+                            ) as response:
+                                content = response.read()
+                            with Image.open(io.BytesIO(content)) as image:
+                                self.assertEqual(image.format, "JPEG")
+                                self.assertEqual(image.size, (96, 64))
+                                self.assertEqual(
+                                    image.getchannel("B").getextrema(),
+                                    (254, 254),
+                                )
+                            if name == "single.jpg":
+                                self.assertEqual(
+                                    content, (root / name).read_bytes()
+                                )
+                finally:
+                    server.shutdown()
+                    worker.join()
 
     def test_scheduled_job_saves_a_gallery_photo_after_usb_open_timeout(self):
         (self.home / "viewport").write_text("Current: 0\nCurrent: 20971734")

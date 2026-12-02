@@ -714,6 +714,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 for offset, count in sections:
                     if count:
+                        # TLS sendfile skips seeking when offset is zero.
+                        body.seek(offset)
                         self.connection.sendfile(
                             body, offset=offset, count=count
                         )

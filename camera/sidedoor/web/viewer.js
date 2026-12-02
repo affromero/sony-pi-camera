@@ -29,6 +29,8 @@ let galleryRequest = 0;
 let gallerySnapshot = '';
 let photoRequest;
 let photoUrl;
+const photoCache = new Map();
+const photoCacheLifetime = 3 * 60 * 1000;
 let timer;
 let idleTimer;
 let idleSeconds = 15;
@@ -77,6 +79,8 @@ function locked() {
   previewStatus.hidden = false;
   previewStatus.textContent = 'Waiting for the camera…';
   photos.replaceChildren();
+  clearPhoto();
+  photoCache.clear();
   photoDialog.close();
   camera.hidden = lock.hidden = true;
   passkeyOffer.hidden = true;
@@ -111,7 +115,7 @@ function clearPhoto() {
   photoUrl = undefined;
 }
 
-async function openPhoto(name, encoded, bytes) {
+async function openPhoto(name, encoded, bytes, saved) {
   clearPhoto();
   const request = new AbortController();
   photoRequest = request;
@@ -124,30 +128,40 @@ async function openPhoto(name, encoded, bytes) {
   showPhotoProgress(0, original ? bytes : 0);
   photoDialog.showModal();
   void refreshPreview();
+  const cacheKey = JSON.stringify([name, bytes, saved]);
   try {
-    const response = await fetch((original ? '/photo/' : '/thumbnail/') + encoded, {signal: request.signal});
-    if (!response.ok) throw new Error('Photo request failed');
-    const encoding = response.headers.get('Content-Encoding');
-    const length = !encoding || encoding === 'identity' ? Number(response.headers.get('Content-Length')) : 0;
-    const total = length || (original ? bytes : 0);
-    let received = 0;
-    const chunks = [];
-    showPhotoProgress(received, total);
-    const reader = response.body.getReader();
-    try {
-      for (;;) {
-        const {done, value} = await reader.read();
-        if (request.signal.aborted) return;
-        if (done) break;
-        chunks.push(value);
-        received += value.byteLength;
-        showPhotoProgress(received, total);
+    const cached = photoCache.get(cacheKey);
+    let blob = cached?.expires > Date.now() ? cached.blob : undefined;
+    const cacheHit = Boolean(blob);
+    if (!blob) {
+      const response = await fetch((original ? '/photo/' : '/thumbnail/') + encoded, {signal: request.signal});
+      if (request.signal.aborted || !photoDialog.open) return;
+      if (response.status === 401) return locked();
+      if (!response.ok) throw new Error('Photo request failed');
+      const encoding = response.headers.get('Content-Encoding');
+      const length = !encoding || encoding === 'identity' ? Number(response.headers.get('Content-Length')) : 0;
+      const total = length || (original ? bytes : 0);
+      let received = 0;
+      const chunks = [];
+      showPhotoProgress(received, total);
+      const reader = response.body.getReader();
+      try {
+        for (;;) {
+          const {done, value} = await reader.read();
+          if (request.signal.aborted || !photoDialog.open) return;
+          if (done) break;
+          chunks.push(value);
+          received += value.byteLength;
+          showPhotoProgress(received, total);
+        }
+      } finally {
+        reader.releaseLock();
       }
-    } finally {
-      reader.releaseLock();
+      showPhotoProgress(received, total, true);
+      blob = new Blob(chunks, {type: response.headers.get('Content-Type')});
     }
-    showPhotoProgress(received, total, true);
-    photoUrl = URL.createObjectURL(new Blob(chunks, {type: response.headers.get('Content-Type')}));
+    photoLoading.hidden = cacheHit;
+    photoUrl = URL.createObjectURL(blob);
     await new Promise((resolve, reject) => {
       const signal = request.signal;
       photoFull.addEventListener('load', resolve, {once:true, signal});
@@ -155,7 +169,17 @@ async function openPhoto(name, encoded, bytes) {
       signal.addEventListener('abort', resolve, {once:true});
       photoFull.src = photoUrl;
     });
-    if (!request.signal.aborted) photoFull.hidden = false;
+    if (request.signal.aborted || !photoDialog.open) return;
+    photoFull.hidden = false;
+    if (!cacheHit) {
+      const entry = {blob, expires: Date.now() + photoCacheLifetime};
+      photoCache.delete(cacheKey);
+      photoCache.set(cacheKey, entry);
+      if (photoCache.size > 4) photoCache.delete(photoCache.keys().next().value);
+      setTimeout(() => {
+        if (photoCache.get(cacheKey)?.expires <= Date.now()) photoCache.delete(cacheKey);
+      }, photoCacheLifetime);
+    }
   } catch {
     if (!request.signal.aborted)
       photoStatus.textContent = 'Preview unavailable. You can still download the original.';
@@ -175,12 +199,12 @@ photoDialog.addEventListener('click', (event) => {
 });
 
 function renderPhotos(entries) {
-  const rows = entries.map(({ name, bytes, scheduled }) => {
+  const rows = entries.map(({ name, bytes, saved, scheduled }) => {
     const row = document.createElement('li');
     const link = document.createElement('button');
     const encoded = encodeURIComponent(name);
     link.type = 'button';
-    link.onclick = () => openPhoto(name, encoded, bytes);
+    link.onclick = () => openPhoto(name, encoded, bytes, saved);
     link.className = 'photo-link';
     link.title = 'Open this photo in the viewer';
     const thumb = document.createElement('span');
@@ -404,9 +428,13 @@ async function finishPasskeyOffer(save) {
       await passkeys.registerPasskey('Live Camera');
     }
     await enter();
-  } catch {
-    status.textContent = save ? 'Could not save the passkey. Try again or continue without one.' :
-      'Could not open the viewer. Try again.';
+  } catch (error) {
+    if (!save) status.textContent = 'Could not open the viewer. Try again.';
+    else if (error.message === 'cancelled')
+      status.textContent = 'Passkey setup did not finish. Choose this device in the browser prompt and confirm with Touch ID or your device PIN.';
+    else if (error.status === 401 || error.status === 403)
+      status.textContent = 'The camera rejected passkey setup. Reload the page and sign in again to retry.';
+    else status.textContent = 'Could not save the passkey. Try again or continue without one.';
   } finally {
     saveButton.disabled = skipButton.disabled = false;
   }
