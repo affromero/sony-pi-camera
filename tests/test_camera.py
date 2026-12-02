@@ -516,6 +516,10 @@ class CameraTest(unittest.TestCase):
                     "-nodes",
                     "-subj",
                     "/CN=localhost",
+                    "-addext",
+                    "basicConstraints=critical,CA:TRUE",
+                    "-addext",
+                    "subjectAltName=DNS:localhost",
                     "-keyout",
                     str(key),
                     "-out",
@@ -526,9 +530,7 @@ class CameraTest(unittest.TestCase):
             )
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             context.load_cert_chain(cert, key)
-            client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-            client.check_hostname = False
-            client.verify_mode = ssl.CERT_NONE
+            client = ssl.create_default_context(cafile=str(cert))
             frame = Image.new("RGB", (96, 64), "blue")
             frame.save(root / "single.jpg")
             frame.save(
