@@ -529,6 +529,7 @@ class CameraTest(unittest.TestCase):
                 capture_output=True,
             )
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
             context.load_cert_chain(cert, key)
             client = ssl.create_default_context(cafile=str(cert))
             frame = Image.new("RGB", (96, 64), "blue")
