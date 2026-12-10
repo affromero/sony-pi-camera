@@ -158,18 +158,20 @@ def run(
 
 if __name__ == "__main__":
     try:
+        # Record startup time before AI advice or retries. Systemd 257 can
+        # reuse an earlier firing's TRIGGER_TIMER_REALTIME_USEC on later runs.
+        started_micros = time.time_ns() // 1000
         state_dir = os.getenv("STATE_DIRECTORY")
         trigger = os.getenv("TRIGGER_UNIT", "")
-        micros = os.getenv("TRIGGER_TIMER_REALTIME_USEC", "")
+        scheduled = trigger.startswith("sony-pi-capture@") and (
+            trigger.endswith(".timer")
+        )
         files = run(
             Path.home() / ".config/sony-pi-camera",
             int(os.getenv("PI_CAMERA_PORT", "8765")),
             Path(state_dir) if state_dir else None,
-            scheduled=trigger.startswith("sony-pi-capture@")
-            and trigger.endswith(".timer"),
-            trigger_micros=int(micros)
-            if micros.isascii() and micros.isdecimal() and len(micros) <= 16
-            else None,
+            scheduled=scheduled,
+            trigger_micros=started_micros if scheduled else None,
         )
         print("Saved", ", ".join(files))
     except subprocess.TimeoutExpired:

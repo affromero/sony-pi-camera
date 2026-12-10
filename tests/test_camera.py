@@ -14,6 +14,7 @@ import unittest
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 from unittest import mock
@@ -613,6 +614,82 @@ class CameraTest(unittest.TestCase):
                 item for item in json.load(response) if item["name"] == name
             )
             self.assertEqual(entry["scheduled"], "scheduled")
+
+    def test_scheduled_job_ignores_stale_systemd_trigger_timestamp(self):
+        received = []
+
+        class FakeCamera(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length) or b"{}")
+                received.append((self.path, body))
+                payload = json.dumps(
+                    {"ok": True, "files": ["20261209-214906-sunset.jpg"]}
+                ).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, format, *args):
+                return
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), FakeCamera)
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            before = time.time_ns() // 1000
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(SERVER.with_name("scheduled_capture.py")),
+                ],
+                env=dict(
+                    os.environ,
+                    HOME=str(self.home),
+                    PI_CAMERA_PORT=str(server.server_port),
+                    TRIGGER_UNIT="sony-pi-capture@camera.timer",
+                    TRIGGER_TIMER_REALTIME_USEC="1796823399740614",
+                ),
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            after = time.time_ns() // 1000
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(SERVER.with_name("scheduled_capture.py")),
+                ],
+                env={
+                    k: v
+                    for k, v in os.environ.items()
+                    if not k.startswith("TRIGGER_")
+                }
+                | {
+                    "HOME": str(self.home),
+                    "PI_CAMERA_PORT": str(server.server_port),
+                },
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+        finally:
+            server.shutdown()
+            worker.join()
+            server.server_close()
+        self.assertEqual(len(received), 2)
+        self.assertEqual(received[0][0], "/api/capture/scheduled")
+        trigger_micros = received[0][1]["triggerMicros"]
+        self.assertIsInstance(trigger_micros, int)
+        self.assertGreaterEqual(trigger_micros, before)
+        self.assertLessEqual(trigger_micros, after)
+        self.assertEqual(
+            received[1], ("/api/capture", {"triggerMicros": None})
+        )
 
     def test_delete_requires_same_origin_and_deletes_selected_photo(self):
         with self.assertRaises(urllib.error.HTTPError) as error:

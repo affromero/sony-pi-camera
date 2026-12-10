@@ -287,15 +287,37 @@ def tomorrow_sun(settings: dict, now: datetime) -> dict | None:
     return result
 
 
+def parse_timestamp(stamp: str) -> datetime | None:
+    parts = stamp.split()
+    if not stamp or stamp in {"n/a", "infinity"} or len(parts) < 3:
+        return None
+    return datetime.fromisoformat(f"{parts[1]} {parts[2]}").replace(tzinfo=UTC)
+
+
+def timer_timestamp(unit: str, prop: str) -> datetime | None:
+    return parse_timestamp(ctl("show", "-p", prop, "--value", unit))
+
+
+def trigger_time(unit: str, reported: datetime, now: datetime) -> datetime:
+    last_trigger = timer_timestamp(unit, "LastTriggerUSec")
+    if last_trigger is None:
+        return reported
+    if abs(reported - last_trigger) <= timedelta(seconds=30):
+        return last_trigger
+    if reported < last_trigger <= now + timedelta(
+        seconds=5
+    ) and now - last_trigger <= timedelta(minutes=6):
+        return last_trigger
+    return reported
+
+
 def schedule_response(unit: str, settings: dict) -> dict:
     next_capture_at = None
     inherits_timezone = False
     if settings["enabled"]:
-        stamp = ctl("show", "-p", "NextElapseUSecRealtime", "--value", unit)
-        if stamp and stamp != "n/a":
-            date_and_time = stamp.split()[1:3]
-            stamp_utc = datetime.fromisoformat(" ".join(date_and_time))
-            next_capture_at = int(stamp_utc.replace(tzinfo=UTC).timestamp())
+        next_at = timer_timestamp(unit, "NextElapseUSecRealtime")
+        if next_at is not None:
+            next_capture_at = int(next_at.timestamp())
     elif not settings.get("solar") and not settings.get("location"):
         _, _, inherits_timezone = daily_times(ctl("cat", unit))
     now = datetime.now(UTC)
@@ -428,7 +450,12 @@ def serve(user: str) -> None:
                         at = datetime.fromtimestamp(0, UTC) + timedelta(
                             microseconds=micros
                         )
-                        response = {"kind": capture_rule(state(unit), at)}
+                        response = {
+                            "kind": capture_rule(
+                                state(unit),
+                                trigger_time(unit, at, datetime.now(UTC)),
+                            )
+                        }
                     elif msg == {"action": "test"}:
                         capture = unit.removesuffix(".timer") + ".service"
                         ctl("start", "--no-block", capture)
