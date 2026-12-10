@@ -27,8 +27,11 @@ class ScheduleTest(unittest.TestCase):
         now = datetime(2026, 11, 29, tzinfo=UTC)
         sunrise, sunset = schedule.solar_occurrences(settings, now)
         for triggered, kind in (
+            (sunrise[0], "sunrise"),
             (sunrise[0] + timedelta(seconds=1), "sunrise"),
+            (sunset[0], "sunset"),
             (sunset[0] + timedelta(seconds=1), "sunset"),
+            (now.replace(hour=7, second=0), "fixed"),
             (now.replace(hour=7, second=1), "fixed"),
             (now.replace(hour=8), "scheduled"),
         ):
@@ -36,6 +39,50 @@ class ScheduleTest(unittest.TestCase):
                 self.assertEqual(
                     schedule.capture_rule(settings, triggered), kind
                 )
+
+    def test_trigger_time_prefers_live_timer_trigger_over_stale_timestamp(
+        self,
+    ):
+        settings = {
+            "enabled": True,
+            "timezone": "America/Chicago",
+            "times": [],
+            "location": {"latitude": 41.8685236, "longitude": -87.624603},
+            "solar": [
+                {"event": "sunrise", "offset": 30},
+                {"event": "sunset", "offset": -30},
+            ],
+        }
+        sunrise_at = datetime(2026, 12, 9, 13, 36, 39, tzinfo=UTC)
+        sunset_at = datetime(2026, 12, 9, 21, 49, 4, tzinfo=UTC)
+        sunset_stamp = "Wed 2026-12-09 21:49:04 UTC"
+        # Systemd 257 can report sunrise's timestamp again at sunset.
+        with mock.patch.object(schedule, "ctl", return_value=sunset_stamp):
+            resolved = schedule.trigger_time(
+                UNIT, sunrise_at, sunset_at + timedelta(seconds=12)
+            )
+            self.assertEqual(resolved, sunset_at)
+            self.assertEqual(
+                schedule.capture_rule(settings, resolved), "sunset"
+            )
+            # Process startup several seconds after trigger resolves to timer.
+            delayed_start = sunset_at + timedelta(seconds=12)
+            resolved_delayed = schedule.trigger_time(
+                UNIT, delayed_start, sunset_at + timedelta(seconds=20)
+            )
+            self.assertEqual(resolved_delayed, sunset_at)
+            self.assertEqual(
+                schedule.capture_rule(settings, resolved_delayed), "sunset"
+            )
+        # If the timer restarted mid-capture, keep the reported startup time.
+        with mock.patch.object(schedule, "ctl", return_value="n/a"):
+            self.assertEqual(
+                schedule.trigger_time(
+                    UNIT, sunset_at + timedelta(seconds=1), sunset_at
+                ),
+                sunset_at + timedelta(seconds=1),
+            )
+        self.assertIsNone(schedule.parse_timestamp("infinity"))
 
     def test_tomorrow_sun_uses_the_camera_date(self):
         settings = {
