@@ -1,6 +1,7 @@
 """Pipe transport for the native USB preview worker."""
 
 import os
+import re
 import selectors
 import struct
 import subprocess
@@ -10,6 +11,19 @@ from pathlib import Path
 
 HEADER = struct.Struct("<III")
 MAX_FRAME_BYTES = 2 * 1024 * 1024
+RUST_CUSTOM_ERROR = re.compile(
+    r'Error:\s*Custom\s*\{\s*kind:\s*[^,]+,\s*error:\s*"((?:\\.|[^"\\])*)"\s*\}'
+)
+
+
+def format_worker_error(raw: bytes, fallback: str) -> str:
+    text = raw.decode(errors="replace").strip()[-1000:]
+    if not text:
+        return fallback
+    match = RUST_CUSTOM_ERROR.search(text)
+    if match:
+        return re.sub(r"\\(.)", r"\1", match.group(1))
+    return text
 
 
 class RustPreview:
@@ -67,8 +81,10 @@ class RustPreview:
                         if not chunk:
                             _, error = process.communicate(timeout=2)
                             raise RuntimeError(
-                                error.decode().strip()[-1000:]
-                                or "Camera did not report its settings"
+                                format_worker_error(
+                                    error,
+                                    "Camera did not report its settings",
+                                )
                             )
                         data.extend(chunk)
                         if len(data) > 65536:
@@ -80,7 +96,11 @@ class RustPreview:
                     input=b"Y", timeout=self.timeout
                 )
                 if process.returncode:
-                    raise RuntimeError(error.decode().strip()[-1000:])
+                    raise RuntimeError(
+                        format_worker_error(
+                            error, "Camera setting change failed"
+                        )
+                    )
                 actual = confirmed.decode().rstrip("\n")
                 if actual != value:
                     raise RuntimeError(

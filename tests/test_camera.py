@@ -122,6 +122,98 @@ class ApertureTest(unittest.TestCase):
             raise RuntimeError("Shutter failed")
         self.assertEqual(mode, "Automatic")
 
+    def test_preserve_shutter_focus_skips_unrestorable_focus_mode(self):
+        with (
+            mock.patch.object(
+                camera,
+                "setting",
+                return_value={
+                    "current": "Unknown value 8009",
+                    "choices": ["Manual", "Automatic"],
+                    "readonly": False,
+                },
+            ),
+            mock.patch.object(camera, "set_setting") as write_setting,
+        ):
+            with camera.preserve_shutter_focus():
+                pass
+        write_setting.assert_not_called()
+
+    def test_body_controls_filter_invalid_choices_and_dial_overrides(self):
+        ev = camera.parse_setting(
+            "exposurecompensation",
+            "Current: -0.7\nReadonly: 0\n"
+            "Choice: 0 -0.7\nChoice: 1 -0.5\nChoice: 2 -0.3\nChoice: 3 0\n",
+        )
+        self.assertTrue(ev["readonly"])
+        self.assertEqual(ev["choices"], ["-0.7", "-0.3", "0"])
+
+        focus = camera.parse_setting(
+            "focusmode",
+            "Current: Automatic\nReadonly: 0\n"
+            "Choice: 0 Manual\nChoice: 1 Automatic\n"
+            "Choice: 2 Unknown value 8009\n",
+        )
+        self.assertEqual(focus["choices"], ["Manual", "Automatic"])
+
+        drive = camera.parse_setting(
+            "capturemode",
+            "Current: Selftimer 2s\nReadonly: 0\n"
+            "Choice: 0 Single Shot\nChoice: 1 Continuous Hi+ Speed\n"
+            "Choice: 2 Selftimer 2s\n"
+            "Choice: 3 Bracketing C 0.3 Steps 3 Pictures\n",
+        )
+        self.assertEqual(drive["choices"], ["Single Shot", "Selftimer 2s"])
+
+        inactive_ct = camera.parse_setting(
+            "colortemperature", "Readonly: 0\nCurrent: 0\n"
+        )
+        self.assertTrue(inactive_ct["readonly"])
+        self.assertEqual(inactive_ct["choices"][0], "2500")
+        self.assertEqual(inactive_ct["choices"][-1], "9900")
+
+        active_ct = camera.parse_setting(
+            "colortemperature", "Readonly: 0\nCurrent: 5500\n"
+        )
+        self.assertFalse(active_ct["readonly"])
+
+        locked_ct = camera.parse_setting(
+            "colortemperature", "Readonly: 1\nCurrent: 5500\n"
+        )
+        self.assertTrue(locked_ct["readonly"])
+
+    def test_set_setting_rejects_ev_dial_and_inactive_color_temperature(self):
+        for name, block, target in (
+            (
+                "exposurecompensation",
+                "Current: -0.7\nReadonly: 0\nChoice: 0 -0.3\n",
+                "-0.3",
+            ),
+            ("colortemperature", "Current: 0\nReadonly: 0\n", "5600"),
+        ):
+            worker = mock.Mock()
+            worker.update_setting.side_effect = (
+                lambda _n, value, validate, b=block: (
+                    validate(f"Current: A\nEND\n{b}END\n") or value
+                )
+            )
+            with (
+                self.subTest(name=name),
+                mock.patch.object(camera, "RUST_PREVIEW", worker),
+                self.assertRaisesRegex(ValueError, "Setting is unavailable"),
+            ):
+                camera.set_setting(name, target)
+
+        worker = mock.Mock()
+        worker.update_setting.side_effect = lambda _n, value, validate: (
+            validate("Current: A\nEND\nCurrent: 5500\nReadonly: 0\nEND\n")
+            or value
+        )
+        with mock.patch.object(camera, "RUST_PREVIEW", worker):
+            self.assertEqual(
+                camera.set_setting("colortemperature", "5600"), "5600"
+            )
+
     def test_still_exposure_choices_respect_body_and_mode(self):
         iso = ["Auto ISO", "25", "50", "64", "204800", "409600"]
         speeds = ["30", "32/10", "1/8000", "1/32000", "Bulb"]

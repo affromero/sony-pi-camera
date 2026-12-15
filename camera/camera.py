@@ -19,7 +19,6 @@ import threading
 import time
 from collections.abc import Generator
 from contextlib import contextmanager, nullcontext
-from fractions import Fraction
 from functools import lru_cache
 from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -33,8 +32,10 @@ from PIL.MpoImagePlugin import MpoImageFile
 
 if TYPE_CHECKING or __package__:
     from camera.rust_preview import RustPreview
+    from camera.settings import SETTINGS, parse_setting
 else:
     from rust_preview import RustPreview
+    from settings import SETTINGS, parse_setting
 
 ROOT = Path(__file__).resolve().parent
 PHOTOS = (Path.home() / "camera-photos").resolve()
@@ -45,17 +46,6 @@ LOCK = threading.Lock()
 CONTROL = threading.Lock()
 THUMBNAILS = threading.BoundedSemaphore(2)
 RUST_PREVIEW = None
-SETTINGS = (
-    "iso",
-    "shutterspeed",
-    "f-number",
-    "whitebalance",
-    "focusmode",
-    "focusarea",
-    "sensorcrop",
-    "exposurecompensation",
-    "imagequality",
-)
 
 
 class CameraBusy(Exception):
@@ -100,15 +90,6 @@ def command(*args, cwd=None, timeout=90):
     return result.stdout + result.stderr
 
 
-def shutter_available(value, mode):
-    if value.lower() == "bulb":
-        return mode == "M"
-    try:
-        return Fraction(1, 8000) <= Fraction(value) <= 30
-    except (ValueError, ZeroDivisionError):
-        return False
-
-
 def setting(name, mode=None):
     return parse_setting(name, command("--get-config", name), mode)
 
@@ -127,42 +108,6 @@ def set_setting(name, value):
     return RUST_PREVIEW.update_setting(name, value, validate)
 
 
-def parse_setting(name, output, mode=None):
-    result = {"choices": []}
-    for line in output.splitlines():
-        if line.startswith("Current: "):
-            result["current"] = line[9:]
-        elif line.startswith("Readonly: "):
-            result["readonly"] = line[10:] != "0"
-        elif line.startswith("Choice: "):
-            _, value = line[8:].split(" ", 1)
-            result["choices"].append(value)
-    if name == "iso":
-        result["choices"] = [
-            v
-            for v in result["choices"]
-            if v == "Auto ISO" or (v.isdecimal() and 50 <= int(v) <= 204800)
-        ]
-    elif name == "shutterspeed":
-        result["choices"] = [
-            v for v in result["choices"] if shutter_available(v, mode)
-        ]
-        if mode not in {"M", "S"}:
-            result["readonly"] = True
-    elif name == "sensorcrop":
-        # This body reports its crop state but ignores USB writes to it.
-        result["readonly"] = True
-    elif name == "f-number":
-        # The installed Sigma 35mm F1.2 DG DN Art supports f/1.2 to f/16.
-        # gPhoto instead reports a generic f/1 to f/64 range.
-        result["choices"] = [
-            value
-            for value in result["choices"]
-            if value.startswith("f/") and 1.2 <= float(value[2:]) <= 16
-        ]
-    return result
-
-
 def settings_snapshot(timeout=90):
     names = ("expprogram", *SETTINGS, "batterylevel")
     args = [arg for name in names for arg in ("--get-config", name)]
@@ -170,7 +115,7 @@ def settings_snapshot(timeout=90):
     if len(blocks) != len(names) + 1:
         raise RuntimeError("The camera returned an incomplete settings list.")
     mode = parse_setting("expprogram", blocks[0]).get("current", "Unavailable")
-    values = {
+    values: dict[str, object] = {
         name: parse_setting(name, block, mode)
         for name, block in zip(SETTINGS, blocks[1:-2], strict=True)
     }
@@ -391,8 +336,15 @@ def save_framed_jpeg(source: Path, target: Path, state: dict) -> None:
 
 @contextmanager
 def preserve_shutter_focus() -> Generator[None, None, None]:
-    mode = setting("focusmode")["current"]
-    if mode == "Manual":
+    focus = setting("focusmode")
+    mode = focus.get("current")
+    choices = focus.get("choices")
+    if (
+        not mode
+        or mode == "Manual"
+        or focus.get("readonly")
+        or (choices and mode not in choices)
+    ):
         yield
         return
     try:
