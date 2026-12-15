@@ -41,7 +41,7 @@ form { display: grid; gap: .6rem; }
 #passkey-offer p { margin: 0 0 .4rem; }
 main:has(#camera[hidden]) #status { width: min(100%, 23rem); margin-inline: auto; }
 input, select, textarea, button { font: inherit; min-height: 2.75rem; }
-input:not([type="checkbox"]), select, textarea {
+input:not([type="checkbox"]):not([type="range"]), select, textarea {
   width: 100%;
   min-width: 0;
   border: 1px solid #a7a7af;

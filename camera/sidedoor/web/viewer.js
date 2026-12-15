@@ -1,4 +1,5 @@
 import { post } from './request.js';
+import { mountTimelapse } from './timelapse.js';
 
 const byId = (id) => document.getElementById(id);
 const unlock = byId('unlock');
@@ -15,6 +16,7 @@ const photoFull = byId('photo-full');
 const photoStatus = byId('photo-status');
 const photoLoading = byId('photo-loading');
 const photoProgress = byId('photo-progress');
+const timelapse = mountTimelapse(byId('timelapse'), { onUnauthorized: () => locked() });
 const familyLogin = document.body.hasAttribute('data-family');
 const guestPage = document.body.hasAttribute('data-guest');
 const lanPage = document.body.hasAttribute('data-lan');
@@ -79,6 +81,7 @@ function locked() {
   previewStatus.hidden = false;
   previewStatus.textContent = 'Waiting for the camera…';
   photos.replaceChildren();
+  timelapse.reset();
   clearPhoto();
   photoCache.clear();
   photoDialog.close();
@@ -477,6 +480,7 @@ previewSleep.addEventListener('click', () => {
 window.addEventListener('pagehide', () => {
   stopIdleTimer();
   stopPreview();
+  timelapse.pause();
 });
 window.addEventListener('pageshow', (event) => {
   if (event.persisted) synchronizePreviewVisibility();
@@ -485,7 +489,10 @@ for (const event of ['pointermove', 'pointerdown', 'keydown', 'wheel', 'change']
   document.addEventListener(event, noteActivity, { passive: true });
 }
 function syncGallery() {
-  if (!document.hidden && !camera.hidden) void loadPhotos();
+  if (!document.hidden && !camera.hidden) {
+    void loadPhotos();
+    void timelapse.refresh();
+  }
 }
 document.addEventListener('visibilitychange', syncGallery);
 setInterval(syncGallery, 15000);
@@ -506,7 +513,10 @@ async function enter() {
   unlock.hidden = invite.hidden = true;
   const current = generation;
   await loadPhotos();
-  if (current === generation) synchronizePreviewVisibility();
+  if (current === generation) {
+    void timelapse.refresh();
+    synchronizePreviewVisibility();
+  }
 }
 void enter().catch(() => {
   locked();

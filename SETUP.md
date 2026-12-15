@@ -245,6 +245,19 @@ Select **Test model** to check that the draft provider, credential and model can
 
 If advice fails, the timer logs the error and takes the photo. Select **Require AI advice before capture** to skip the shot when advice fails.
 
+### Companion host cache and daily timelapse
+
+To offload thumbnail generation, photo serving, and video encoding from a Pi Zero 2 W, run the viewer on a faster machine on the same LAN while keeping USB capture and daily timers on the Pi. Forward the Pi's loopback camera API over SSH (`-L 127.0.0.1:8765:127.0.0.1:8765`), sync `~/camera-photos` to a local directory, and run `camera/timelapse.py`:
+
+```sh
+python3 camera/timelapse.py \
+  --photos /path/to/photos \
+  --cache /path/to/cache \
+  --output /path/to/timelapse
+```
+
+`camera/timelapse.py` pre-generates EXIF-oriented 480px thumbnails and 2048px display previews, prunes removed files, and atomically overwrites `sunrise.mp4`, `sunset.mp4`, and `all.mp4` along with `manifest.json` so disk usage stays bounded. Point `camera/sidedoor/web/server.mjs` at `CAMERA_UPSTREAM`, `CAMERA_TOKEN_FILE`, `PHOTO_ARCHIVE_DIR`, `PHOTO_CACHE_DIR`, and `TIMELAPSE_DIR` to serve cached thumbnails, fast display previews, untouched original downloads, and the daily timelapse player below the gallery.
+
 ## Optional camera uploads over Wi-Fi
 
 The optional explicit FTPS receiver accepts the configured camera's IPv4 address and writes uploads to the gallery. It permits legacy TLS for older Sony firmware. Use it only on a trusted LAN. Reserve the Pi and camera addresses in DHCP.

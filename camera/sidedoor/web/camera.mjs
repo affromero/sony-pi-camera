@@ -2,13 +2,24 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 
-export function createCamera({ port, cameraToken }) {
-  const upstream = `http://127.0.0.1:${port}`;
+function resolveUpstream(upstream, port) {
+  if (!upstream) return `http://127.0.0.1:${port}`;
+  const parsed = new URL(upstream);
+  if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password ||
+      parsed.pathname !== '/' || parsed.search || parsed.hash) {
+    throw new Error('Invalid camera upstream URL');
+  }
+  return parsed.origin;
+}
+
+export function createCamera({ port, cameraToken, upstream: upstreamUrl, archive }) {
+  const upstream = resolveUpstream(upstreamUrl, port);
   let frame;
   let pendingFrame;
   let refreshedAt = -Infinity;
   let nextCapture = 0;
   let downloads = 0;
+  let mergeUpstreamUntil = 0;
 
   function request(path, signal, body) {
     return fetch(upstream + path, {
@@ -53,14 +64,54 @@ export function createCamera({ port, cameraToken }) {
     }
   }
 
+  async function mergedPhotos() {
+    const local = await archive.list();
+    if (Date.now() > mergeUpstreamUntil) return local;
+    try {
+      const result = await request('/api/photos?details=1', AbortSignal.timeout(3000));
+      if (!result.ok) {
+        await result.body?.cancel();
+        return local;
+      }
+      const remote = await result.json();
+      if (!Array.isArray(remote)) return local;
+      const byName = new Map(local.map((entry) => [entry.name, entry]));
+      for (const entry of remote) {
+        if (entry && typeof entry.name === 'string' && !byName.has(entry.name)) {
+          byName.set(entry.name, entry);
+        }
+      }
+      return [...byName.values()].sort((a, b) => (b.saved ?? 0) - (a.saved ?? 0));
+    } catch {
+      return local;
+    }
+  }
+
   async function json(path, body) {
+    if (archive?.hasPhotos && body === undefined && path === '/api/photos?details=1') {
+      return { status: 200, data: await mergedPhotos() };
+    }
     const result = await request(path, AbortSignal.timeout(120000), body);
-    if (result.ok) return { status: result.status, data: await result.json() };
+    if (result.ok) {
+      const data = await result.json();
+      if (path === '/api/capture') mergeUpstreamUntil = Date.now() + 180_000;
+      if (archive?.hasPhotos && path === '/api/delete' && typeof body?.name === 'string') {
+        const safe = photoName(encodeURIComponent(body.name));
+        if (safe) await archive.remove(safe);
+      }
+      return { status: result.status, data };
+    }
     await result.body?.cancel();
     return { status: result.status, data: { error: result.status === 409 ? 'Camera busy.' : 'Camera request failed.' } };
   }
 
   async function download(name, response, inline = false) {
+    if (archive?.hasPhotos) {
+      const localStatus = inline
+        ? await archive.display(name, response)
+        : await archive.download(name, response);
+      if (localStatus !== null) return localStatus;
+    }
     if (downloads >= 2) return 429;
     downloads++;
     const disconnect = new AbortController();
@@ -96,6 +147,10 @@ export function createCamera({ port, cameraToken }) {
   }
 
   async function thumbnail(name) {
+    if (archive?.hasPhotos) {
+      const local = await archive.thumbnail(name);
+      if (local) return local;
+    }
     const result = await request('/api/thumbnail/' + encodeURIComponent(name), AbortSignal.timeout(30000));
     if (!result.ok || result.headers.get('content-type') !== 'image/jpeg') {
       await result.body?.cancel();
@@ -105,6 +160,32 @@ export function createCamera({ port, cameraToken }) {
   }
 
   async function cameraControl(path, response, body) {
+    if (archive?.hasPhotos && body === undefined) {
+      if (path === '/api/photos?details=1' || path === '/api/photos') {
+        const entries = await mergedPhotos();
+        const payload = Buffer.from(JSON.stringify(
+          path === '/api/photos' ? entries.map((entry) => entry.name) : entries,
+        ));
+        response.setHeader('Content-Type', 'application/json');
+        response.setHeader('Content-Length', String(payload.length));
+        response.writeHead(200);
+        response.end(payload);
+        return 200;
+      }
+      if (path.startsWith('/api/thumbnail/')) {
+        const name = photoName(path.slice('/api/thumbnail/'.length));
+        if (name) {
+          const jpeg = await archive.thumbnail(name);
+          if (jpeg) {
+            response.setHeader('Content-Type', 'image/jpeg');
+            response.setHeader('Content-Length', String(jpeg.length));
+            response.writeHead(200);
+            response.end(jpeg);
+            return 200;
+          }
+        }
+      }
+    }
     const disconnect = new AbortController();
     const cancel = () => disconnect.abort();
     response.once('close', cancel);
@@ -115,6 +196,13 @@ export function createCamera({ port, cameraToken }) {
       if (!result.body || !['application/json', 'image/jpeg'].includes(type)) {
         await result.body?.cancel();
         return 502;
+      }
+      if (result.status === 200 && path === '/api/capture') {
+        mergeUpstreamUntil = Date.now() + 180_000;
+      }
+      if (archive?.hasPhotos && result.status === 200 && path === '/api/delete' && typeof body?.name === 'string') {
+        const safe = photoName(encodeURIComponent(body.name));
+        if (safe) await archive.remove(safe);
       }
       for (const name of ['content-type', 'content-length', 'x-preview-backend',
         'x-magnification', 'x-magnifier-x', 'x-magnifier-y']) {
@@ -129,7 +217,31 @@ export function createCamera({ port, cameraToken }) {
     }
   }
 
-  return { preview, download, json, thumbnail, cameraControl };
+  async function timelapseManifest() {
+    if (!archive?.hasTimelapse) return { updatedAt: null, streams: [] };
+    return archive.timelapseManifest();
+  }
+
+  async function streamTimelapse(id, request, response, options) {
+    if (!archive?.hasTimelapse) return 404;
+    return archive.streamTimelapse(id, request, response, options);
+  }
+
+  async function timelapsePoster(id, response) {
+    if (!archive?.hasTimelapse) return 404;
+    return archive.timelapsePoster(id, response);
+  }
+
+  return {
+    preview,
+    download,
+    json,
+    thumbnail,
+    cameraControl,
+    timelapseManifest,
+    streamTimelapse,
+    timelapsePoster,
+  };
 }
 
 export function photoName(encoded) {
