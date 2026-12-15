@@ -1,4 +1,5 @@
 import { post } from './request.js';
+import { mountTimelapse } from './timelapse.js';
 
 const byId = (id) => document.getElementById(id);
 const status = byId('admin-status');
@@ -302,3 +303,20 @@ menu.addEventListener('toggle', () => {
   aiStatus.textContent = '';
   refreshAiActions();
 });
+
+const adminMain = document.querySelector('main');
+if (adminMain) {
+  const timelapseSection = document.createElement('section');
+  timelapseSection.id = 'timelapse';
+  timelapseSection.hidden = true;
+  adminMain.append(timelapseSection);
+  const adminTimelapse = mountTimelapse(timelapseSection);
+  void adminTimelapse.refresh();
+  window.addEventListener('pagehide', () => adminTimelapse.pause());
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) void adminTimelapse.refresh();
+  });
+  setInterval(() => {
+    if (!document.hidden) void adminTimelapse.refresh();
+  }, 60000);
+}

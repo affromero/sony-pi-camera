@@ -1,0 +1,235 @@
+.timelapse {
+  min-width: 0;
+  border-radius: 1rem;
+  background: var(--paper, #fff);
+  padding: clamp(1rem, 3vw, 1.5rem);
+}
+
+main .timelapse {
+  margin-top: 1.5rem;
+}
+
+#camera .timelapse {
+  margin-top: 0;
+}
+
+.timelapse-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem 1rem;
+}
+
+.timelapse-title {
+  display: grid;
+  gap: .2rem;
+}
+
+.timelapse-title h2 {
+  margin: 0;
+  font-size: 1.2rem;
+  font-weight: 650;
+  line-height: 1.2;
+  letter-spacing: -.03em;
+}
+
+.timelapse-meta {
+  margin: 0;
+  color: var(--quiet, #5e5e66);
+  font-size: .875rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.timelapse-tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: .25rem;
+  padding: .25rem;
+  border-radius: .75rem;
+  background: #ececf0;
+}
+
+.timelapse-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: .4rem;
+  min-height: 2.25rem;
+  padding: .35rem .75rem;
+  border: 0;
+  border-radius: .55rem;
+  background: transparent;
+  color: var(--quiet, #5e5e66);
+  font: inherit;
+  font-size: .85rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.timelapse-tab:hover {
+  background: #e1e1e8;
+  color: var(--ink, #1d1d1f);
+}
+
+.timelapse-tab[aria-pressed="true"] {
+  background: #fff;
+  color: var(--ink, #1d1d1f);
+  box-shadow: 0 1px 2px #1d1d1f1a;
+}
+
+.timelapse-dot {
+  width: .5rem;
+  height: .5rem;
+  border-radius: 50%;
+  background: #64748b;
+  flex: none;
+}
+
+.timelapse-tab[data-stream="sunrise"] .timelapse-dot {
+  background: #d9922c;
+}
+
+.timelapse-tab[data-stream="sunset"] .timelapse-dot {
+  background: #633458;
+}
+
+.timelapse-stage {
+  position: relative;
+  margin-top: 1rem;
+  aspect-ratio: 3 / 2;
+  max-height: 68vh;
+  width: 100%;
+  overflow: hidden;
+  border-radius: .75rem;
+  background: #17171a;
+  display: grid;
+  place-items: center;
+}
+
+.timelapse-stage video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  cursor: pointer;
+}
+
+.timelapse-controls {
+  display: grid;
+  gap: .75rem;
+  margin-top: .9rem;
+}
+
+.timelapse-scrubber {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .75rem;
+}
+
+.timelapse-range {
+  width: 100%;
+  min-height: 1.75rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  accent-color: var(--accent, #0062cc);
+  cursor: pointer;
+}
+
+.timelapse-counter {
+  color: var(--quiet, #5e5e66);
+  font-size: .85rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.timelapse-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem .75rem;
+}
+
+.timelapse-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .45rem;
+}
+
+.timelapse-bar button,
+.timelapse-download {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.5rem;
+  padding: .4rem .8rem;
+  border: 1px solid var(--line, #dcdce1);
+  border-radius: .65rem;
+  background: #fff;
+  color: var(--ink, #1d1d1f);
+  font: inherit;
+  font-size: .875rem;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.timelapse-bar button:hover,
+.timelapse-download:hover {
+  background: #efeff3;
+}
+
+.timelapse-bar button.timelapse-play {
+  background: var(--accent, #0062cc);
+  border-color: var(--accent, #0062cc);
+  color: #fff;
+  min-width: 5.5rem;
+}
+
+.timelapse-bar button.timelapse-play:hover {
+  background: #004fa8;
+}
+
+.timelapse-bar button[aria-pressed="true"] {
+  background: #1d1d1f;
+  border-color: #1d1d1f;
+  color: #fff;
+}
+
+.timelapse-bar select {
+  width: auto;
+  min-height: 2.5rem;
+  padding: .35rem .65rem;
+  border: 1px solid var(--line, #dcdce1);
+  border-radius: .65rem;
+  background: #fff;
+  color: var(--ink, #1d1d1f);
+  font: inherit;
+  font-size: .875rem;
+  font-weight: 600;
+}
+
+.timelapse-status {
+  margin: .5rem 0 0;
+  color: var(--quiet, #5e5e66);
+  font-size: .85rem;
+}
+
+.timelapse-status:empty {
+  display: none;
+}
+
+@media (max-width: 600px) {
+  .timelapse-scrubber {
+    grid-template-columns: 1fr;
+    gap: .25rem;
+  }
+
+  .timelapse-counter {
+    justify-self: end;
+  }
+}

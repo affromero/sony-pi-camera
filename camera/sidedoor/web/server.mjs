@@ -12,6 +12,7 @@ import {
 import { accessErrorStatus, cookieValue, createAccessHandler } from 'thesidedoor-core/access/http';
 import { FileStateStore } from 'thesidedoor-core/storage';
 import { createAiConfig } from '../ai-config.mjs';
+import { createArchive } from './archive.mjs';
 import { createCamera, photoName } from './camera.mjs';
 import { sendPreviewStream } from './stream.mjs';
 
@@ -27,6 +28,8 @@ const assets = new Map(await Promise.all([
   ['/', 'index.html', 'text/html; charset=utf-8'],
   ['/viewer.css', 'viewer.css', 'text/css; charset=utf-8'],
   ['/viewer.js', 'viewer.js', 'text/javascript; charset=utf-8'],
+  ['/timelapse.css', 'timelapse.css', 'text/css; charset=utf-8'],
+  ['/timelapse.js', 'timelapse.js', 'text/javascript; charset=utf-8'],
   ['/request.js', 'request.js', 'text/javascript; charset=utf-8'],
 ].map(async ([path, file, type]) =>
   [path, [await readFile(new URL(file, import.meta.url)), type]])));
@@ -153,41 +156,48 @@ export async function createViewer({
     allowedHosts.add(ipUrl.host);
   }
 
-  const store = accessStore(directory);
-  const state = await store.read();
-  const familyEnabled = state.principals.some(({ name, role, passwordHash }) =>
-    name === familyName && role === 'member' && passwordHash);
-  if (state.mode !== 'household' || state.householdPasswordHash ||
-      !state.principals.some(({ role, name }) => role === 'owner' && name === ownerName))
-    throw new Error('Initialize the camera admin before starting the viewer');
-  class CameraAccess extends AccessService {
-    async login(name, password, deviceName) {
-      if (!shared || !familyEnabled) return super.login(name, password, deviceName);
-      await this.reserveAttempt(sharedPasswordScope);
-      const owner = (await store.read()).principals.find(({ name, role }) => name === ownerName && role === 'owner');
-      // Sidedoor rechecks the selected principal before issuing a session.
-      const ownerMatches = owner?.passwordHash && await verifyPassword(password, owner.passwordHash);
-      const token = await super.login(ownerMatches ? ownerName : familyName, password, deviceName);
-      await store.transact((state) => {
-        state.failures = state.failures.filter(({ key }) => key !== `rate:${sharedPasswordScope}`);
-      });
-      return token;
+  let store = null;
+  let familyEnabled = false;
+  let access = null;
+  let sidedoor = null;
+  let ai = null;
+  if (!lan) {
+    store = accessStore(directory);
+    const state = await store.read();
+    familyEnabled = state.principals.some(({ name, role, passwordHash }) =>
+      name === familyName && role === 'member' && passwordHash);
+    if (state.mode !== 'household' || state.householdPasswordHash ||
+        !state.principals.some(({ role, name }) => role === 'owner' && name === ownerName))
+      throw new Error('Initialize the camera admin before starting the viewer');
+    class CameraAccess extends AccessService {
+      async login(name, password, deviceName) {
+        if (!shared || !familyEnabled) return super.login(name, password, deviceName);
+        await this.reserveAttempt(sharedPasswordScope);
+        const owner = (await store.read()).principals.find(({ name, role }) => name === ownerName && role === 'owner');
+        // Sidedoor rechecks the selected principal before issuing a session.
+        const ownerMatches = owner?.passwordHash && await verifyPassword(password, owner.passwordHash);
+        const token = await super.login(ownerMatches ? ownerName : familyName, password, deviceName);
+        await store.transact((current) => {
+          current.failures = current.failures.filter(({ key }) => key !== `rate:${sharedPasswordScope}`);
+        });
+        return token;
+      }
     }
+    access = new CameraAccess({
+      store, sessionTtlMs, householdSessionTtlMs: sessionTtlMs,
+      allowPrincipalAccessInHousehold: true, allowHouseholdInvitations: true,
+    });
+    sidedoor = createAccessHandler({ access, origin, cookieName, name: 'Sony Live Camera' });
+    ai = createAiConfig(directory);
   }
-  const access = new CameraAccess({
-    store, sessionTtlMs, householdSessionTtlMs: sessionTtlMs,
-    allowPrincipalAccessInHousehold: true, allowHouseholdInvitations: true,
-  });
-  const sidedoor = lan ? null : createAccessHandler({ access, origin, cookieName, name: 'Sony Live Camera' });
-  const ai = createAiConfig(directory);
-  const previewSettings = new FileStateStore({
+  const previewSettings = directory ? new FileStateStore({
     path: join(directory, 'preview.json'),
     initial: () => ({ idleSeconds: 15 }),
     parse(value) {
       if (!validIdleSeconds(value?.idleSeconds)) throw new Error('Invalid saved preview timeout');
       return { idleSeconds: value.idleSeconds };
     },
-  });
+  }) : { read: async () => ({ idleSeconds: 15 }) };
   let checkingPassword = false;
 
   function browserRequest(request, body) {
@@ -331,11 +341,17 @@ export async function createViewer({
     const route = request.method + ' ' + path;
     const accessAction = path.startsWith('/access/') ? path.slice(8) : null;
     const photoRoute = request.method === 'GET' && /^\/(thumbnail|photo|download)\/([^/?]+)$/.exec(path);
+    const timelapseMedia = (request.method === 'GET' || request.method === 'HEAD') &&
+      /^\/timelapse\/(sunrise|sunset|all)(?:\?v=[0-9a-f]{1,16})?$/.exec(path);
+    const timelapseExtra = request.method === 'GET' &&
+      /^\/timelapse\/(sunrise|sunset|all)\/(poster|download)(?:\?v=[0-9a-f]{1,16})?$/.exec(path);
     if (guest && !(request.method === 'GET' && (
-      ['/', '/viewer.css', '/viewer.js', '/request.js', '/session', '/photos', '/stream'].includes(path) ||
+      ['/', '/viewer.css', '/viewer.js', '/timelapse.css', '/timelapse.js', '/request.js',
+        '/session', '/photos', '/stream', '/timelapse'].includes(path) ||
       (!lan && path === '/passkey-client.js') ||
-      photoRoute
-    )) && !(!lan && request.method === 'POST' && guestAccessPosts.has(accessAction)))
+      photoRoute ||
+      timelapseExtra
+    )) && !timelapseMedia && !(!lan && request.method === 'POST' && guestAccessPosts.has(accessAction)))
       return send(response, 404, { error: 'Not found.' });
     if (request.method === 'POST' && (request.headers.origin !== origin ||
         request.headers['sec-fetch-site'] === 'cross-site')) return send(response, 403, { error: 'Forbidden.' });
@@ -380,7 +396,7 @@ export async function createViewer({
           "script-src 'self' https://cdn.jsdelivr.net; style-src 'self' https://cdn.jsdelivr.net");
         const menu = await readFile(new URL('admin-menu.html', import.meta.url), 'utf8');
         content = content.replace('<body>', '<body data-sidedoor>')
-          .replace('</head>', '<link rel="stylesheet" href="/admin.css"><script type="module" src="/admin.js"></script></head>')
+          .replace('</head>', '<link rel="stylesheet" href="/admin.css"><link rel="stylesheet" href="/timelapse.css"><script type="module" src="/admin.js"></script></head>')
           .replace('<!-- camera-administration -->', menu);
       }
       return send(response, 200, content, type);
@@ -464,6 +480,28 @@ export async function createViewer({
       const result = await camera.json(cameraRoutes.get(route), body);
       return send(response, result.status, result.data);
     }
+    if (route === 'GET /timelapse') {
+      await authenticate(request, false);
+      const manifest = camera.timelapseManifest ? await camera.timelapseManifest() : { updatedAt: null, streams: [] };
+      return send(response, 200, manifest);
+    }
+    if (timelapseMedia) {
+      await authenticate(request, false);
+      const status = camera.streamTimelapse
+        ? await camera.streamTimelapse(timelapseMedia[1], request, response)
+        : 404;
+      if (status === 404 && !response.headersSent) send(response, 404, { error: 'Timelapse unavailable.' });
+      return;
+    }
+    if (timelapseExtra) {
+      await authenticate(request, false);
+      const [, id, kind] = timelapseExtra;
+      const status = kind === 'poster'
+        ? (camera.timelapsePoster ? await camera.timelapsePoster(id, response) : 404)
+        : (camera.streamTimelapse ? await camera.streamTimelapse(id, request, response, { attachment: true }) : 404);
+      if (status === 404 && !response.headersSent) send(response, 404, { error: 'Timelapse unavailable.' });
+      return;
+    }
     if (photoRoute) {
       await authenticate(request, false);
       const name = photoName(photoRoute[2]);
@@ -483,7 +521,7 @@ export async function createViewer({
   return server;
 }
 
-async function startLanViewer(options, origin, cidr) {
+async function startLanViewer(options, origin, cidr, { fatal = false } = {}) {
   try {
     const [address, prefix, extra] = (cidr ?? '').split('/');
     if (!isIPv4(address) || !/^(?:[1-9]|[12]\d|3[0-2])$/.test(prefix ?? '') || extra !== undefined)
@@ -495,15 +533,17 @@ async function startLanViewer(options, origin, cidr) {
     lan.on('error', (error) => {
       console.error('LAN viewer:', error.code);
       if (error.code === 'EADDRNOTAVAIL') setTimeout(listen, 10000);
+      else if (fatal) process.exit(1);
     });
     listen();
   } catch (error) {
     console.error('LAN viewer:', error.message);
+    if (fatal) throw error;
   }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const directory = process.env.STATE_DIRECTORY;
+  const directory = process.env.STATE_DIRECTORY || '';
   if (['setup', 'setup-family'].includes(process.argv[2])) {
     const chunks = [];
     let bytes = 0;
@@ -519,23 +559,41 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (!await initialize(directory, password)) throw new Error(account + ' already exists');
     console.log(account + ' configured.');
   } else {
-    const cameraToken = (await readFile(join(homedir(), '.config/sony-pi-camera/camera-token'), 'utf8')).trim();
+    const tokenPath = process.env.CAMERA_TOKEN_FILE || join(homedir(), '.config/sony-pi-camera/camera-token');
+    const cameraToken = (await readFile(tokenPath, 'utf8')).trim();
     if (!cameraToken) throw new Error('Configure a camera key');
-    const camera = createCamera({ cameraToken, port: Number(process.env.PI_CAMERA_PORT ?? 8765) });
-    const options = { directory, camera };
+    const archive = (process.env.PHOTO_ARCHIVE_DIR || process.env.TIMELAPSE_DIR)
+      ? createArchive({
+        photosDir: process.env.PHOTO_ARCHIVE_DIR || '',
+        cacheDir: process.env.PHOTO_CACHE_DIR || '',
+        timelapseDir: process.env.TIMELAPSE_DIR || '',
+      })
+      : null;
+    const camera = createCamera({
+      cameraToken,
+      port: Number(process.env.PI_CAMERA_PORT ?? 8765),
+      upstream: process.env.CAMERA_UPSTREAM || undefined,
+      archive,
+    });
+    const options = { directory: directory || undefined, camera };
     const adminOrigin = process.env.ADMIN_ORIGIN;
     const viewerOrigin = process.env.VIEWER_ORIGIN;
     const familyOrigin = process.env.FAMILY_VIEWER_ORIGIN;
-    const shared = adminOrigin === viewerOrigin;
+    const lanOrigin = process.env.LAN_VIEWER_ORIGIN;
+    if (!adminOrigin && !viewerOrigin && !familyOrigin && !lanOrigin)
+      throw new Error('Configure at least one viewer origin');
+    const shared = Boolean(viewerOrigin && adminOrigin === viewerOrigin);
     if (familyOrigin && [adminOrigin, viewerOrigin].includes(familyOrigin))
       throw new Error('The family-only viewer needs a separate origin');
-    if (!shared) {
-      const admin = await createViewer({ ...options, origin: adminOrigin, inviteOrigin: viewerOrigin });
+    if (adminOrigin && !shared) {
+      const admin = await createViewer({ ...options, origin: adminOrigin, inviteOrigin: viewerOrigin ?? adminOrigin });
       admin.listen(join(process.env.RUNTIME_DIRECTORY, 'admin.sock'));
     }
-    const broker = await createViewer({ ...options, origin: viewerOrigin, mode: shared ? 'shared' : 'guest' });
-    const brokerPath = join(process.env.RUNTIME_DIRECTORY, 'guest.sock');
-    broker.listen(brokerPath, async () => { await chmod(brokerPath, 0o660); });
+    if (viewerOrigin) {
+      const broker = await createViewer({ ...options, origin: viewerOrigin, mode: shared ? 'shared' : 'guest' });
+      const brokerPath = join(process.env.RUNTIME_DIRECTORY, 'guest.sock');
+      broker.listen(brokerPath, async () => { await chmod(brokerPath, 0o660); });
+    }
     if (familyOrigin) {
       const family = await createViewer({
         ...options, mode: 'guest', origin: familyOrigin, dashboardOrigin: process.env.FAMILY_DASHBOARD_ORIGIN,
@@ -543,8 +601,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       const familyPath = join(process.env.RUNTIME_DIRECTORY, 'family.sock');
       family.listen(familyPath, async () => { await chmod(familyPath, 0o660); });
     }
-    const lanOrigin = process.env.LAN_VIEWER_ORIGIN;
-    if (lanOrigin)
-      void startLanViewer(options, lanOrigin, process.env.LAN_VIEWER_CIDR);
+    if (lanOrigin) {
+      await startLanViewer(options, lanOrigin, process.env.LAN_VIEWER_CIDR, {
+        fatal: !adminOrigin && !viewerOrigin && !familyOrigin,
+      });
+    }
   }
 }
