@@ -76,6 +76,8 @@ class TimelapseTest(unittest.TestCase):
             files = [
                 ("20261210-133733-11111111-sunrise.jpg", 1796909853),
                 ("20261211-133823-22222222-sunrise.jpg", 1796996303),
+                ("20261210-135000-66666666-sun.jpg", 1796910600),
+                ("20261211-135100-77777777-sun.jpg", 1796997060),
                 ("20261210-214908-33333333-sunset.jpg", 1796939348),
                 ("20261211-214915-44444444-sunset.jpg", 1797025755),
                 ("20261210-150000-55555555.jpg", 1796914800),
@@ -104,19 +106,33 @@ class TimelapseTest(unittest.TestCase):
 
             self.assertEqual(
                 [s["id"] for s in manifest["streams"]],
-                ["sunrise", "sunset", "all"],
+                ["sunrise", "sunset", "sun", "all"],
             )
             by_id = {s["id"]: s for s in manifest["streams"]}
             self.assertEqual(by_id["sunrise"]["frames"], 2)
             self.assertEqual(by_id["sunset"]["frames"], 2)
+            self.assertEqual(by_id["sun"]["frames"], 2)
+            self.assertEqual(by_id["sun"]["label"], "Sun angle")
             # Manual unscheduled capture is excluded from all scheduled.
-            self.assertEqual(by_id["all"]["frames"], 4)
+            self.assertEqual(by_id["all"]["frames"], 6)
             self.assertEqual(
                 by_id["all"]["timestamps"],
-                [1796909853, 1796939348, 1796996303, 1797025755],
+                [
+                    1796909853,
+                    1796910600,
+                    1796939348,
+                    1796996303,
+                    1796997060,
+                    1797025755,
+                ],
             )
-            self.assertEqual(len(ffmpeg_calls), 3)
-            expected_counts = {"sunrise": "2", "sunset": "2", "all": "4"}
+            self.assertEqual(len(ffmpeg_calls), 4)
+            expected_counts = {
+                "sunrise": "2",
+                "sunset": "2",
+                "sun": "2",
+                "all": "6",
+            }
             for cmd in ffmpeg_calls:
                 self.assertIn("-g", cmd)
                 self.assertIn("+faststart", cmd)
@@ -131,9 +147,9 @@ class TimelapseTest(unittest.TestCase):
                 )
             self.assertEqual(
                 sorted(p.name for p in output.glob("*.mp4")),
-                ["all.mp4", "sunrise.mp4", "sunset.mp4"],
+                ["all.mp4", "sun.mp4", "sunrise.mp4", "sunset.mp4"],
             )
-            for stream_id in ("sunrise", "sunset", "all"):
+            for stream_id in ("sunrise", "sunset", "sun", "all"):
                 self.assertTrue((output / f"{stream_id}.jpg").is_file())
 
             # Second run with unchanged inputs skips re-encoding.
@@ -156,11 +172,11 @@ class TimelapseTest(unittest.TestCase):
                     photos, output, cache_dir=cache, fps=4
                 )
             self.assertEqual(
-                [s["id"] for s in third["streams"]], ["sunrise", "all"]
+                [s["id"] for s in third["streams"]], ["sunrise", "sun", "all"]
             )
             self.assertFalse((output / "sunset.mp4").exists())
             self.assertFalse((output / "sunset.jpg").exists())
             saved = json.loads((output / "manifest.json").read_text("utf-8"))
             self.assertEqual(
-                [s["id"] for s in saved["streams"]], ["sunrise", "all"]
+                [s["id"] for s in saved["streams"]], ["sunrise", "sun", "all"]
             )

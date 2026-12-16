@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sony Pi Camera</title><link rel="stylesheet" href="/camera.css"><script defer src="/camera.js"></script></head>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sony Pi Camera</title><link rel="stylesheet" href="/camera.css"><script defer src="/sun-picker.js"></script><script defer src="/camera.js"></script></head>
 <body><header><a href="/" aria-label="Sony Pi Camera home" title="Go to camera home">Sony Pi Camera</a>
 <div id="battery" aria-label="Camera battery" role="group">
 <svg viewBox="0 0 33 16" width="33" height="16" aria-hidden="true">
@@ -43,6 +43,13 @@
 </details>
 <div class="schedule-zone"><label for="schedule-latitude">Latitude</label><input id="schedule-latitude" type="number" min="-90" max="90" step="any">
 <label for="schedule-longitude">Longitude</label><input id="schedule-longitude" type="number" min="-180" max="180" step="any"></div>
+<div class="schedule-zone"><label for="schedule-facing">Camera facing (°)</label>
+<div class="schedule-facing-row"><input id="schedule-facing" type="number" min="0" max="360" step="1" placeholder="90 (East)">
+<div class="schedule-facing-presets" role="group" aria-label="Camera compass direction">
+<button class="secondary" type="button" data-facing="0" title="North (0°)">N</button>
+<button class="secondary" type="button" data-facing="90" title="East (90°)">E</button>
+<button class="secondary" type="button" data-facing="180" title="South (180°)">S</button>
+<button class="secondary" type="button" data-facing="270" title="West (270°)">W</button></div></div></div>
 <p>Use this device’s location when you’re near the camera. Address search uses <a href="https://photon.komoot.io/" target="_blank" rel="noopener noreferrer">Photon</a> and <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>. Weather uses rounded coordinates.</p>
 </details>
 <section id="schedule-outlook" class="schedule-outlook" aria-labelledby="schedule-outlook-title" hidden>
@@ -54,7 +61,7 @@
 <a id="outlook-source" href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer" hidden>Open-Meteo forecast</a>
 </section>
 <div class="schedule-zone"><label for="schedule-kind" id="schedule-time-label">Add a capture</label>
-<select id="schedule-kind"><option value="">Choose trigger</option><option value="fixed">Fixed time</option>
+<select id="schedule-kind"><option value="">Choose trigger</option><option value="sun">Sun angle</option><option value="fixed">Fixed time</option>
 <option value="sunrise">Sunrise</option><option value="sunset">Sunset</option></select>
 <input id="schedule-time" type="time" aria-label="Capture time" hidden>
 <div id="schedule-solar" hidden>
@@ -62,6 +69,37 @@
 <select id="schedule-offset-direction" aria-label="Minutes before or after"><option value="1">minutes after</option><option value="-1">minutes before</option></select></div>
 <button class="secondary" type="button" id="schedule-preview">Preview next time</button>
 <p id="schedule-solar-preview" role="status"></p>
+</div>
+<div id="schedule-sun" class="sun-picker" hidden>
+<div class="sun-stage"><canvas id="sun-dome" aria-label="Interactive 3D sun path sky dome"></canvas>
+<div class="sun-stage-bar">
+<div class="sun-stage-group" role="group" aria-label="3D view angle">
+<button class="sun-chip" type="button" id="sun-view-orbit" aria-pressed="true">3D</button>
+<button class="sun-chip" type="button" id="sun-view-facing" aria-pressed="false">E view</button>
+<button class="sun-chip" type="button" id="sun-view-top" aria-pressed="false">Top</button></div>
+<div class="sun-stage-group" role="group" aria-label="Sun path animation">
+<button class="sun-chip" type="button" id="sun-play-day" aria-pressed="false">Play day</button>
+<button class="sun-chip" type="button" id="sun-play-year" aria-pressed="false">Play year</button></div></div>
+<p class="sun-stage-hint">Drag sun along arc · Drag sky to orbit</p></div>
+<div class="sun-readout">
+<div><span id="sun-date-label">Tomorrow</span><strong id="sun-time-readout">—</strong></div>
+<div><span>Elevation</span><strong id="sun-elevation-readout">—</strong></div>
+<div><span>Azimuth</span><strong id="sun-azimuth-readout">—</strong></div>
+<div><span>Camera view</span><strong id="sun-relation-readout">—</strong></div></div>
+<p id="sun-reach-readout" class="sun-reach"></p>
+<div class="sun-presets" role="group" aria-label="Common sun angles">
+<button class="secondary" type="button" data-sun-el="-6" data-sun-dir="rising">Dawn −6°</button>
+<button class="secondary" type="button" data-sun-el="0" data-sun-dir="rising">Horizon 0°</button>
+<button class="secondary" type="button" data-sun-el="5" data-sun-dir="rising">Golden +5°</button>
+<button class="secondary" type="button" data-sun-el="15" data-sun-dir="rising">Low +15°</button>
+<button class="secondary" type="button" data-sun-el="5" data-sun-dir="setting">Dusk +5°</button>
+<button class="secondary" type="button" data-sun-el="-4" data-sun-dir="setting">Twilight −4°</button></div>
+<div class="sun-controls">
+<label class="sun-slider-label" for="schedule-elevation-slider">Elevation angle<input id="schedule-elevation-slider" type="range" min="-18" max="89" step="0.5" value="5"></label>
+<div class="schedule-time"><label for="schedule-elevation">Degrees</label><input id="schedule-elevation" type="number" min="-18" max="89" step="0.1" value="5">
+<select id="schedule-sun-direction" aria-label="Sun rising or setting"><option value="rising">Rising (east)</option><option value="setting">Setting (west)</option></select></div></div>
+<button class="secondary" type="button" id="schedule-sun-preview-btn">Preview next time</button>
+<p id="schedule-sun-preview" role="status"></p>
 </div></div>
 <div class="schedule-actions">
 <button class="secondary" type="submit" title="Apply the selected daily capture times and time zone">Save schedule</button>

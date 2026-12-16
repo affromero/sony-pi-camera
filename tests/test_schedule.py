@@ -220,3 +220,165 @@ class ScheduleTest(unittest.TestCase):
             self.assertFalse(
                 schedule.daily_times("[Timer]\nOnCalendar=*-*-* 12:30 UTC")[2]
             )
+
+    def test_sun_elevation_rules_schedule_exact_angles_and_badge_as_sun(self):
+        from astral import Observer
+        from astral.sun import elevation as solar_elevation
+
+        chicago = {"latitude": 41.88, "longitude": -87.63}
+        settings = schedule.validate(
+            {
+                "enabled": True,
+                "timezone": "America/Chicago",
+                "times": [],
+                "location": chicago,
+                "facing": 90,
+                "solar": [
+                    {"event": "sun", "elevation": 5, "direction": "rising"},
+                    {
+                        "event": "sun",
+                        "elevation": -4.0,
+                        "direction": "setting",
+                    },
+                    {"event": "sun", "elevation": 40, "direction": "rising"},
+                ],
+            }
+        )
+        self.assertEqual(settings["facing"], 90.0)
+        self.assertEqual(settings["solar"][0]["elevation"], 5.0)
+        now = datetime(2026, 12, 15, 6, 0, tzinfo=UTC)
+        occurrences = schedule.solar_occurrences(settings, now)
+        rising5, setting_neg4, unreachable40 = occurrences
+        self.assertTrue(rising5)
+        self.assertTrue(setting_neg4)
+        # In mid-December in Chicago solar noon peaks around 25 degrees.
+        self.assertEqual(unreachable40, [])
+        observer = Observer(**chicago)
+        self.assertAlmostEqual(
+            solar_elevation(observer, rising5[0]), 5.0, delta=0.15
+        )
+        self.assertAlmostEqual(
+            solar_elevation(observer, setting_neg4[0]), -4.0, delta=0.15
+        )
+        self.assertEqual(schedule.capture_rule(settings, rising5[0]), "sun")
+        self.assertEqual(
+            schedule.capture_rule(
+                settings, setting_neg4[0] + timedelta(seconds=1)
+            ),
+            "sun",
+        )
+        positions = schedule.solar_positions(settings, occurrences)
+        assert positions[0] is not None
+        assert positions[1] is not None
+        self.assertAlmostEqual(positions[0]["elevation"], 5.0, delta=0.2)
+        self.assertGreater(positions[0]["azimuth"], 115.0)
+        self.assertLess(positions[0]["azimuth"], 140.0)
+        self.assertAlmostEqual(positions[1]["elevation"], -4.0, delta=0.2)
+        self.assertIsNone(positions[2])
+        outlook = schedule.tomorrow_sun(settings, now)
+        assert outlook is not None
+        self.assertIsNotNone(outlook["noon"])
+        self.assertLess(outlook["noonElevation"], 26.0)
+        self.assertGreater(outlook["yearMaxElevation"], 70.0)
+        self.assertLess(outlook["yearMinElevation"], 26.0)
+
+    def test_validates_sun_angle_and_facing_boundaries(self):
+        base = {
+            "enabled": True,
+            "timezone": "America/Chicago",
+            "times": [],
+            "location": {"latitude": 41.88, "longitude": -87.63},
+        }
+        normalized = schedule.validate(
+            base
+            | {
+                "facing": 360,
+                "solar": [
+                    {"event": "sun", "elevation": -0.0, "direction": "rising"}
+                ],
+            }
+        )
+        self.assertEqual(normalized["facing"], 0.0)
+        self.assertEqual(normalized["solar"][0]["elevation"], 0.0)
+        for bad in (
+            {
+                "solar": [
+                    {"event": "sun", "elevation": -19, "direction": "rising"}
+                ]
+            },
+            {
+                "solar": [
+                    {"event": "sun", "elevation": 90, "direction": "rising"}
+                ]
+            },
+            {"solar": [{"event": "sun", "elevation": 5, "direction": "noon"}]},
+            {
+                "solar": [
+                    {"event": "sun", "elevation": 5, "direction": "rising"},
+                    {"event": "sun", "elevation": 5.0, "direction": "rising"},
+                ]
+            },
+            {
+                "location": None,
+                "solar": [
+                    {"event": "sun", "elevation": 5, "direction": "rising"}
+                ],
+            },
+            {"facing": -1, "times": ["08:00"]},
+            {"facing": 361, "times": ["08:00"]},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                schedule.validate(base | bad)
+
+    def test_persists_sun_angle_and_facing_round_trip(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            folder = root / (UNIT + ".d")
+            folder.mkdir()
+            enabled = False
+
+            def systemctl(*args):
+                nonlocal enabled
+                if args[0] == "cat":
+                    return (ROOT / "sony-pi-capture@.timer").read_text() + (
+                        "".join(
+                            p.read_text()
+                            for p in sorted(folder.glob("*.conf"))
+                        )
+                    )
+                if args[0] == "show":
+                    file_state, active = (
+                        ("enabled", "active")
+                        if enabled
+                        else ("disabled", "inactive")
+                    )
+                    if "--value" in args:
+                        return file_state
+                    return (
+                        f"UnitFileState={file_state}\nActiveState={active}\n"
+                        "NeedDaemonReload=no"
+                    )
+                if args[0] in {"enable", "disable"}:
+                    enabled = args[0] == "enable"
+                return ""
+
+            requested = {
+                "enabled": True,
+                "times": [],
+                "timezone": "America/Chicago",
+                "location": {"latitude": 41.88, "longitude": -87.63},
+                "facing": 90.0,
+                "solar": [
+                    {"event": "sun", "elevation": 5.0, "direction": "rising"}
+                ],
+            }
+            with (
+                mock.patch.object(schedule, "UNIT_DIR", root),
+                mock.patch.object(schedule, "ctl", side_effect=systemctl),
+                mock.patch.object(
+                    schedule, "pi_timezone", return_value="America/Chicago"
+                ),
+            ):
+                applied = schedule.update(UNIT, requested)
+                self.assertEqual(applied, requested)
+                self.assertEqual(schedule.state(UNIT), requested)

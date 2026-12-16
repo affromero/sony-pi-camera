@@ -121,7 +121,7 @@ The live view requests one JPEG at a time over USB. When you focus, change a set
 - The dashboard polls the battery level, shooting mode and settings. APS-C crop is adjustable on the body and displayed in the browser. Aperture choices currently assume the tested Sigma lens.
 - Press the shutter in a magnified view to save that framing as a JPEG in the Pi gallery. The Pi crops the camera's full-resolution JPEG at its native pixel size, so a tighter crop has fewer pixels. Choose a JPEG or RAW + JPEG capture setting for framed shots. At **Full frame**, the shutter downloads the camera files directly.
 - Existing SD card folders are unavailable over this body's PC Remote connection. The gallery also picks up photos transferred into the same directory.
-- Open a photo to view its full-resolution JPEG frame, or use **Download** to save the untouched camera file. A ribbon on the thumbnail identifies **Sunrise**, **Sunset**, or **Fixed time** captures. **Scheduled** marks a timer capture with no single identified rule.
+- Open a photo to view its full-resolution JPEG frame, or use **Download** to save the untouched camera file. A ribbon on the thumbnail identifies **Sunrise**, **Sunset**, **Sun angle**, or **Fixed time** captures. **Scheduled** marks a timer capture with no single identified rule.
 - Select **Sleep preview** to stop the live feed until you select **Resume preview**.
 
 ## Share the live camera
@@ -162,7 +162,7 @@ Open the administration menu from the camera controls. Under **Viewer invitation
 
 Under **Scheduled captures**, add a time or select **Edit** beside a saved time, then select **Save schedule** to activate it. Select **×** next to a saved time and confirm to delete it. Deleting the last time turns daily captures off. Choose **Use my time zone** to use the browser's time zone. The countdown shows the Pi timer's next run.
 
-Choose **Sunrise** or **Sunset** to capture at a solar event. Enter the camera coordinates and the number of minutes before or after the event. **Preview next time** calculates the next occurrence without saving or taking a photo. Solar triggers use the schedule's time zone to choose the date, and calculations work offline. The Pi refreshes the upcoming solar times at boot and daily. A missed capture is skipped if the Pi was off.
+Choose **Sun angle**, **Sunrise**, or **Sunset** to capture at a solar event. For **Sun angle**, drag the sun along the 3D sky dome or choose an elevation between -18° and 89° while rising or setting; set **Camera facing** under **Camera location** (default 90° East) to compare the sun's azimuth with the lens view. For **Sunrise** or **Sunset**, enter the number of minutes before or after the event. **Preview next time** calculates the next occurrence and solar position without saving or taking a photo. Solar triggers use the schedule's time zone to choose the date, and calculations work offline. The Pi refreshes the upcoming solar times at boot and daily. Days when the sun does not reach a chosen elevation, or missed captures while the Pi was off, are skipped.
 
 Choose **Camera location** to preview tomorrow's sunrise, sunset and weather before saving. For a saved location, the card shows the next scheduled shot and marks it on the arc when it falls during tomorrow's daylight. The forecast request sends coordinates rounded to two decimal places to [Open-Meteo](https://open-meteo.com/). Weather availability does not affect captures.
 

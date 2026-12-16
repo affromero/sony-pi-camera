@@ -470,7 +470,7 @@ function renderPhotos(entries) {
       const badge = document.createElement('span');
       badge.className = 'capture-ribbon';
       badge.dataset.kind = scheduled;
-      badge.textContent = {sunrise:'Sunrise', sunset:'Sunset', fixed:'Fixed time'}[scheduled] || 'Scheduled';
+      badge.textContent = {sunrise:'Sunrise', sunset:'Sunset', sun:'Sun angle', fixed:'Fixed time'}[scheduled] || 'Scheduled';
       thumb.append(badge);
     }
     actions.append(size);

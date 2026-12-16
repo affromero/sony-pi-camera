@@ -20,7 +20,7 @@ from PIL import Image, ImageOps
 
 SCHEDULED_RE = re.compile(
     r"^(?P<date>\d{8})-(?P<time>\d{6})-[0-9a-f]{8}-"
-    r"(?P<kind>scheduled|sunrise|sunset|fixed)(?:-framed)?"
+    r"(?P<kind>scheduled|sunrise|sunset|sun|fixed)(?:-framed)?"
     r"\.(?:jpe?g|png|webp)$",
     re.IGNORECASE,
 )
@@ -28,6 +28,7 @@ IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
 STREAM_DEFS: tuple[tuple[str, str], ...] = (
     ("sunrise", "Sunrise"),
     ("sunset", "Sunset"),
+    ("sun", "Sun angle"),
     ("all", "All scheduled"),
 )
 THUMB_MAX_DIM = 360
@@ -211,7 +212,7 @@ def stream_frames(
         if record.kind is not None
         and record.path.suffix.lower() in IMAGE_SUFFIXES
     ]
-    if stream_id in ("sunrise", "sunset"):
+    if stream_id in ("sunrise", "sunset", "sun"):
         selected = [r for r in scheduled if r.kind == stream_id]
     elif stream_id == "all":
         selected = scheduled
