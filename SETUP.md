@@ -75,6 +75,66 @@ PY
 
 For a bird feeder, pass each preview to a detector on the worker, then request a still when a bird first enters the area you care about. Start with a low polling rate and add a cooldown between captures. If the camera returns HTTP 409, it is busy with another operation. Back off before polling again. Leave the camera in full-frame view and select a JPEG capture setting for the first test. The capture response lists the files saved on the Pi.
 
+### Python capture gate runner
+
+To run a typed Python predicate or a resident ML model on the companion host (such as a Mac mini) over the SSH tunnel above, use `camera.capture_hook`. All configuration, inputs (`CaptureContext`), and structured outputs (`CaptureDecision`) use frozen `pydantic.dataclasses` models.
+
+Write either a stateless `should_capture(ctx: CaptureContext) -> bool | CaptureDecision` function or a `CaptureGate` class that loads model weights once at startup:
+
+```python
+from pathlib import Path
+from pydantic import ConfigDict
+from pydantic.dataclasses import dataclass
+from camera.capture_hook import CaptureContext, CaptureDecision
+
+
+@dataclass(config=ConfigDict(frozen=True, extra="forbid"))
+class DetectorConfig:
+    weights: Path
+    min_score: float = 0.75
+
+
+class CaptureGate:
+    def __init__(self, config: DetectorConfig) -> None:
+        self.min_score = config.min_score
+        # Load your model once here using config.weights.
+
+    def should_capture(self, ctx: CaptureContext) -> CaptureDecision:
+        assert ctx.preview_bytes is not None
+        score = 0.8
+        return CaptureDecision(
+            capture=score >= self.min_score,
+            reason=f"score={score:.2f}",
+        )
+
+    def close(self) -> None:
+        pass
+```
+
+Create a `0600` config file (`capture-hook.json`) pointing to your script, optional typed `gate_config_file`, and local `camera-token` copy. Keep the upstream on `http://127.0.0.1:8765` (the runner refuses non-loopback plain HTTP):
+
+```json
+{
+  "script": "bird_gate.py",
+  "gate_config_file": "bird_gate_config.json",
+  "upstream": "http://127.0.0.1:8765",
+  "token_file": "~/.config/sony-pi-camera/camera-token",
+  "poll_interval_seconds": 2.0,
+  "cooldown_seconds": 15.0,
+  "on_error": "skip"
+}
+```
+
+Test locally without firing the shutter, evaluate once, or keep the model warm in a polling loop:
+
+```sh
+uv run python -m camera.capture_hook test --config capture-hook.json --image preview.jpg
+uv run python -m camera.capture_hook once --config capture-hook.json
+uv run python -m camera.capture_hook watch --config capture-hook.json
+```
+
+Set `"include_settings": true` in `capture-hook.json` if your hook needs camera exposure settings (`ctx.settings`) from `/api/advice-input` instead of the faster raw `/api/preview` endpoint.
+
 ## Open the dashboard
 
 **On the Mac**, use Terminal to clone a second copy of the project. Replace `user@hostname.local` with the Pi account and hostname you configured. The first SSH command should print the Pi's hostname using your SSH key.

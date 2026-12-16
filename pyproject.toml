@@ -7,7 +7,7 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
-dependencies = ["astral==3.2", "Pillow>=11"]
+dependencies = ["astral==3.2", "Pillow>=11", "pydantic>=2.10,<3"]
 
 [project.optional-dependencies]
 ftps = [
@@ -26,8 +26,100 @@ dev = [
 package = false
 
 [tool.ruff]
+indent-width = 4
 line-length = 79
 target-version = "py311"
 
+[tool.ruff.format]
+docstring-code-format = true
+docstring-code-line-length = 79
+indent-style = "space"
+line-ending = "lf"
+quote-style = "double"
+skip-magic-trailing-comma = false
+
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP"]
+explicit-preview-rules = true
+preview = true
+select = ["ALL", "PLC2701"]
+ignore = [
+    "COM812", # Conflicts with Ruff formatter.
+    "CPY001", # Repository uses a root LICENSE file, not per-file headers.
+    "D203", # Incompatible with D211.
+    "D213", # Incompatible with D212.
+    "ISC001", # Conflicts with Ruff formatter.
+    "PT", # Test suite uses unittest rather than pytest.
+    "TC001", # Pydantic dataclass field types must stay runtime-available.
+    "TC002", # Pydantic dataclass field types must stay runtime-available.
+    "TC003", # Pydantic dataclass field types must stay runtime-available.
+    "TC006", # Unquoted cast targets stay readable and match ty.
+]
+
+[tool.ruff.lint.per-file-ignores]
+"camera/camera.py" = [
+    "A", "ANN", "ARG", "B", "BLE", "C", "D", "DTZ", "EM", "EXE", "FBT",
+    "FURB", "INP", "N", "PERF", "PLC", "PLR", "PLW", "PTH", "RET", "RUF",
+    "S", "SIM", "SLF", "T", "TRY",
+]
+"camera/rust_preview.py" = [
+    "A", "ANN", "ARG", "B", "BLE", "C", "D", "DTZ", "EM", "EXE", "FBT",
+    "FURB", "INP", "N", "PERF", "PLC", "PLR", "PLW", "PTH", "RET", "RUF",
+    "S", "SIM", "SLF", "T", "TRY",
+]
+"camera/schedule.py" = [
+    "A", "ANN", "ARG", "B", "BLE", "C", "D", "DTZ", "EM", "EXE", "FBT",
+    "FURB", "INP", "N", "PERF", "PLC", "PLR", "PLW", "PTH", "RET", "RUF",
+    "S", "SIM", "SLF", "T", "TRY",
+]
+"camera/scheduled_capture.py" = [
+    "A", "ANN", "ARG", "B", "BLE", "C", "D", "DTZ", "EM", "EXE", "FBT",
+    "FURB", "INP", "N", "PERF", "PLC", "PLR", "PLW", "PTH", "RET", "RUF",
+    "S", "SIM", "SLF", "T", "TRY",
+]
+"camera/timelapse.py" = [
+    "A", "ANN", "ARG", "B", "BLE", "C", "D", "DTZ", "EM", "EXE", "FBT",
+    "FURB", "INP", "N", "PERF", "PLC", "PLR", "PLW", "PTH", "RET", "RUF",
+    "S", "SIM", "SLF", "T", "TRY",
+]
+"camera/transfer.py" = [
+    "A", "ANN", "ARG", "B", "BLE", "C", "D", "DTZ", "EM", "EXE", "FBT",
+    "FURB", "INP", "N", "PERF", "PLC", "PLR", "PLW", "PTH", "RET", "RUF",
+    "S", "SIM", "SLF", "T", "TRY",
+]
+"tests/systemd_schedule_smoke.py" = [
+    "A", "ANN", "ARG", "B", "BLE", "C", "D", "DTZ", "EM", "EXE", "FBT",
+    "FURB", "INP", "N", "PERF", "PLC", "PLR", "PLW", "PTH", "RET",
+    "RUF", "S", "SIM", "SLF", "T", "TRY",
+]
+"tests/test_architecture_hook.py" = [
+    "A", "ANN", "ARG", "B", "BLE", "C", "D", "DTZ", "EM", "EXE", "FBT",
+    "FURB", "INP", "N", "PERF", "PLC", "PLR", "PLW", "PTH", "RET",
+    "RUF", "S", "SIM", "SLF", "T", "TRY",
+]
+"tests/test_camera.py" = [
+    "A", "ANN", "ARG", "B", "BLE", "C", "D", "DTZ", "EM", "EXE", "FBT",
+    "FURB", "INP", "N", "PERF", "PLC", "PLR", "PLW", "PT", "PTH", "RET",
+    "RUF", "S", "SIM", "SLF", "T", "TRY",
+]
+"tests/test_rust_preview.py" = [
+    "A", "ANN", "ARG", "B", "BLE", "C", "D", "DTZ", "EM", "EXE", "FBT",
+    "FURB", "INP", "N", "PERF", "PLC", "PLR", "PLW", "PT", "PTH", "RET",
+    "RUF", "S", "SIM", "SLF", "T", "TRY",
+]
+"tests/test_schedule.py" = [
+    "A", "ANN", "ARG", "B", "BLE", "C", "D", "DTZ", "EM", "EXE", "FBT",
+    "FURB", "INP", "N", "PERF", "PLC", "PLR", "PLW", "PT", "PTH", "RET",
+    "RUF", "S", "SIM", "SLF", "T", "TRY",
+]
+"tests/test_timelapse.py" = [
+    "A", "ANN", "ARG", "B", "BLE", "C", "D", "DTZ", "EM", "EXE", "FBT",
+    "FURB", "INP", "N", "PERF", "PLC", "PLR", "PLW", "PT", "PTH", "RET",
+    "RUF", "S", "SIM", "SLF", "T", "TRY",
+]
+"tests/test_capture_hook*.py" = ["INP001", "PLR2004", "S101"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.pylint]
+max-args = 5
