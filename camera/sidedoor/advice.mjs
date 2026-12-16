@@ -1,7 +1,7 @@
 import { pathToFileURL } from 'node:url';
 import { createAiConfig } from './ai-config.mjs';
 
-const settingNames = ['iso', 'shutterspeed', 'f-number', 'exposurecompensation', 'whitebalance'];
+const settingNames = ['iso', 'shutterspeed', 'f-number', 'exposurecompensation', 'exposuremetermode', 'whitebalance'];
 const schema = {
   type: 'object',
   additionalProperties: false,
