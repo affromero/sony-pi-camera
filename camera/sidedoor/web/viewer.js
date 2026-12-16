@@ -1,4 +1,5 @@
 import { post } from './request.js';
+import { filterAndSortPhotos } from './photo-filter.js';
 import { mountTimelapse } from './timelapse.js';
 
 const byId = (id) => document.getElementById(id);
@@ -12,6 +13,12 @@ const photosCount = byId('photos-count');
 const photosNav = byId('photos-nav');
 const photosPrev = byId('photos-prev');
 const photosNext = byId('photos-next');
+const photosToolbar = byId('photos-toolbar');
+const photosKinds = byId('photos-kinds');
+const photosFrom = byId('photos-from');
+const photosThrough = byId('photos-through');
+const photosSort = byId('photos-sort');
+const photosReset = byId('photos-reset');
 const photoStamp = new Intl.DateTimeFormat(undefined, {
   month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
 });
@@ -36,6 +43,8 @@ let generation = 0;
 let previewGeneration = 0;
 let galleryRequest = 0;
 let gallerySnapshot = '';
+let allPhotos = [];
+let activePhotoKind = 'all';
 let photoRequest;
 let photoUrl;
 const photoCache = new Map();
@@ -242,10 +251,45 @@ if (photosPrev && photosNext) {
   window.addEventListener('resize', updateCarouselNav, { passive: true });
 }
 
+function resetGalleryFilters() {
+  activePhotoKind = 'all';
+  if (photosFrom) photosFrom.value = '';
+  if (photosThrough) photosThrough.value = '';
+  if (photosSort) photosSort.value = 'new';
+  if (photosKinds) {
+    for (const button of photosKinds.querySelectorAll('button')) {
+      button.setAttribute('aria-pressed', String(button.dataset.kind === 'all'));
+    }
+  }
+}
+
+if (photosKinds) {
+  for (const button of photosKinds.querySelectorAll('button')) {
+    button.addEventListener('click', () => {
+      const nextKind = button.dataset.kind || 'all';
+      if (activePhotoKind === nextKind) return;
+      activePhotoKind = nextKind;
+      for (const item of photosKinds.querySelectorAll('button')) {
+        item.setAttribute('aria-pressed', String(item.dataset.kind === activePhotoKind));
+      }
+      renderPhotos({ resetScroll: true });
+    });
+  }
+}
+for (const control of [photosFrom, photosThrough, photosSort]) {
+  control?.addEventListener('change', () => renderPhotos({ resetScroll: true }));
+}
+photosReset?.addEventListener('click', () => {
+  resetGalleryFilters();
+  renderPhotos({ resetScroll: true });
+});
+
 function locked() {
   generation++;
   galleryRequest++;
   gallerySnapshot = '';
+  allPhotos = [];
+  resetGalleryFilters();
   stopPreview();
   stopIdleTimer();
   sleeping = false;
@@ -258,6 +302,8 @@ function locked() {
   photos.replaceChildren();
   if (photosCount) photosCount.textContent = '';
   if (photosNav) photosNav.hidden = true;
+  if (photosToolbar) photosToolbar.hidden = true;
+  if (photosReset) photosReset.hidden = true;
   timelapse.reset();
   clearPhoto();
   photoCache.clear();
@@ -430,19 +476,45 @@ function ensureThumbObserver() {
   return thumbObserver;
 }
 
-function renderPhotos(entries) {
-  const activeKeys = new Set();
-  const prevScroll = photos.scrollLeft;
+function renderPhotos({ resetScroll = false } = {}) {
+  const from = photosFrom?.value || '';
+  const through = photosThrough?.value || '';
+  const sort = photosSort?.value || 'new';
+  const hasFixed = allPhotos.some((entry) => entry.scheduled === 'fixed' || entry.scheduled === 'scheduled');
+  const fixedButton = photosKinds?.querySelector('button[data-kind="fixed"]');
+  if (fixedButton) {
+    fixedButton.hidden = !hasFixed;
+    if (!hasFixed && activePhotoKind === 'fixed') {
+      activePhotoKind = 'all';
+      for (const item of photosKinds.querySelectorAll('button')) {
+        item.setAttribute('aria-pressed', String(item.dataset.kind === 'all'));
+      }
+    }
+  }
+  const filtered = filterAndSortPhotos(allPhotos, { kind: activePhotoKind, from, through, sort });
+  const isFiltered = activePhotoKind !== 'all' || Boolean(from || through) || sort !== 'new';
+  if (photosToolbar) photosToolbar.hidden = allPhotos.length === 0;
+  if (photosReset) photosReset.hidden = !isFiltered;
+
+  const liveKeys = new Set(allPhotos.map(({ name, saved, bytes }) => `${name}:${saved ?? ''}:${bytes ?? ''}`));
+  for (const [key, url] of thumbCache.entries()) {
+    if (!liveKeys.has(key)) {
+      URL.revokeObjectURL(url);
+      thumbCache.delete(key);
+    }
+  }
+
+  const prevScroll = resetScroll ? 0 : photos.scrollLeft;
+  if (resetScroll) photoDock.reset();
   thumbObserver?.disconnect();
   thumbObserver = undefined;
   const observer = ensureThumbObserver();
   const imagesToLoad = [];
-  const rows = entries.map(({ name, bytes, saved, scheduled }) => {
+  const rows = filtered.map(({ name, bytes, saved, scheduled }) => {
     const row = document.createElement('li');
     const link = document.createElement('button');
     const encoded = encodeURIComponent(name);
     const thumbKey = `${name}:${saved ?? ''}:${bytes ?? ''}`;
-    activeKeys.add(thumbKey);
     link.type = 'button';
     link.onclick = () => openPhoto(name, encoded, bytes, saved);
     link.className = 'photo-link';
@@ -478,12 +550,6 @@ function renderPhotos(entries) {
     imagesToLoad.push([image, thumbKey]);
     return row;
   });
-  for (const [key, url] of thumbCache.entries()) {
-    if (!activeKeys.has(key)) {
-      URL.revokeObjectURL(url);
-      thumbCache.delete(key);
-    }
-  }
   photos.replaceChildren(...rows);
   for (const [image, thumbKey] of imagesToLoad) {
     if (thumbCache.has(thumbKey) || !observer) {
@@ -493,14 +559,18 @@ function renderPhotos(entries) {
     }
   }
   if (photosCount) {
-    photosCount.textContent = rows.length
-      ? `${rows.length} ${rows.length === 1 ? 'photo' : 'photos'}`
-      : '';
+    if (!allPhotos.length) {
+      photosCount.textContent = '';
+    } else if (filtered.length !== allPhotos.length) {
+      photosCount.textContent = `${filtered.length} of ${allPhotos.length} photos`;
+    } else {
+      photosCount.textContent = `${allPhotos.length} ${allPhotos.length === 1 ? 'photo' : 'photos'}`;
+    }
   }
   if (!rows.length) {
     const empty = document.createElement('li');
     empty.className = 'gallery-empty';
-    empty.textContent = 'No photos yet.';
+    empty.textContent = allPhotos.length ? 'No photos match these filters.' : 'No photos yet.';
     photos.append(empty);
   }
   photos.scrollLeft = Math.min(prevScroll, Math.max(0, photos.scrollWidth - photos.clientWidth));
@@ -633,7 +703,8 @@ async function refreshPhotos() {
   const snapshot = JSON.stringify(entries);
   if (current === galleryRequest && snapshot !== gallerySnapshot) {
     gallerySnapshot = snapshot;
-    renderPhotos(entries);
+    allPhotos = entries;
+    renderPhotos();
   }
 }
 

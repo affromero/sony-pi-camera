@@ -30,6 +30,7 @@ const assets = new Map(await Promise.all([
   ['/viewer.js', 'viewer.js', 'text/javascript; charset=utf-8'],
   ['/timelapse.css', 'timelapse.css', 'text/css; charset=utf-8'],
   ['/timelapse.js', 'timelapse.js', 'text/javascript; charset=utf-8'],
+  ['/photo-filter.js', 'photo-filter.js', 'text/javascript; charset=utf-8'],
   ['/request.js', 'request.js', 'text/javascript; charset=utf-8'],
 ].map(async ([path, file, type]) =>
   [path, [await readFile(new URL(file, import.meta.url)), type]])));
@@ -348,7 +349,7 @@ export async function createViewer({
     const timelapseDownload = request.method === 'GET' &&
       /^\/timelapse\/(sunrise|sunset|all)\/download(?:\?fps=(0\.5|1|3|5|10))?$/.exec(path);
     if (guest && !(request.method === 'GET' && (
-      ['/', '/viewer.css', '/viewer.js', '/timelapse.css', '/timelapse.js', '/request.js',
+      ['/', '/viewer.css', '/viewer.js', '/timelapse.css', '/timelapse.js', '/photo-filter.js', '/request.js',
         '/session', '/photos', '/stream', '/timelapse'].includes(path) ||
       (!lan && path === '/passkey-client.js') ||
       photoRoute ||
