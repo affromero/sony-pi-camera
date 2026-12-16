@@ -26,6 +26,8 @@ dialog{border:0;padding:0;border-radius:14px;width:min(1100px,calc(100vw - 32px)
 .schedule label{display:inline-flex;align-items:center;gap:.5rem}
 .schedule input:not([type=checkbox]){font:inherit;padding:.4rem;border:1px solid #c7c7cc;border-radius:.45rem;max-width:100%}
 .schedule-zone,.schedule-list{display:grid;gap:.5rem;width:100%}
+.schedule-draft-head{display:flex;align-items:center;justify-content:space-between;gap:.5rem;width:100%}
+.schedule-cancel-btn{padding:4px 10px;font-size:12px}
 .schedule-time,.schedule-actions{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem}
 .schedule-time input{width:auto!important}
 .schedule-zone button{justify-self:start}
@@ -51,6 +53,7 @@ dialog{border:0;padding:0;border-radius:14px;width:min(1100px,calc(100vw - 32px)
 .outlook-heading h3,.outlook-weather{margin:0}
 #outlook-date,.outlook-sun,.outlook-shot span{font-size:.82rem;color:#4b5969}
 #outlook-daylight{display:grid;gap:.6rem}
+.sun-viewer:not([hidden]){display:grid;gap:.6rem}
 .outlook-sun{display:flex;justify-content:space-between;gap:.75rem;margin:.1rem 0 0}
 .outlook-sun div:last-child{text-align:right}
 .outlook-sun strong,.outlook-shot strong{display:block;font-size:1rem;color:#17273a;font-variant-numeric:tabular-nums}
@@ -116,3 +119,4 @@ dialog{border:0;padding:0;border-radius:14px;width:min(1100px,calc(100vw - 32px)
 .sun-slider-label{display:grid!important;gap:.3rem;width:100%;font-size:.84rem;font-weight:600}
 .sun-slider-label input[type="range"]{width:100%;padding:0;border:0;accent-color:#0f4c81}
 .schedule #schedule-elevation{width:5.5rem}
+@media(min-width:761px){.workspace{position:relative;align-items:start}.workspace aside{grid-column:2;grid-row:1;position:absolute;inset:0;display:flex;flex-direction:column;padding:0}.workspace aside>h2{flex:0 0 auto;padding:24px 24px 14px;background:white;border-bottom:1px solid #ececf0}.workspace aside .settings-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-gutter:stable;padding:12px 24px 24px}.workspace aside .settings-scroll>.hint:first-child{margin-top:0}.workspace aside .settings-scroll:focus-visible{outline:3px solid #0071e3;outline-offset:-3px}}

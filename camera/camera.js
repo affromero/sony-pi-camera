@@ -3,7 +3,6 @@ for (const [id, hint] of Object.entries({
   'mag-select': 'Drag over the live preview to choose an area to magnify',
   'mag-exit': 'Exit magnification and show the full camera frame',
   'mag-level': 'Current camera magnification',
-  'capture-schedule': 'Choose when the camera takes photos automatically',
   'schedule-retry': 'Try to load the saved schedule again',
   'photo-kind': 'Filter photos by sunrise, sunset, fixed schedule, or manual capture',
   'photo-from': 'Show photos saved on or after this date',
@@ -872,10 +871,13 @@ function scheduleRow(rule) {
       $('schedule-sun-direction').value = converted.direction;
       syncScheduleTrigger();
       scheduleDirty = true;
+      syncScheduleCancel();
       $('schedule-status').textContent = 'Replacing ' + label + ' with ' +
-        solarLabel(converted) + '. Select Save schedule to apply.';
-      $('schedule-outlook').scrollIntoView({behavior: 'smooth', block: 'nearest'});
-      $('schedule-elevation').focus();
+        solarLabel(converted) + '. Select Save schedule to apply or Cancel to discard.';
+      const stage = document.querySelector('.sun-stage');
+      const scrollTarget = stage && !$('outlook-daylight').hidden ? stage : $('schedule-time-label');
+      scrollTarget.scrollIntoView({behavior: 'smooth', block: 'start'});
+      $('schedule-elevation').focus({preventScroll: true});
     };
     actions.append(convert);
   }
@@ -898,7 +900,12 @@ function scheduleRow(rule) {
       $('schedule-sun-direction').value = sunRule.direction;
     }
     syncScheduleTrigger();
-    $('schedule-kind').focus();
+    const viewer = $('sun-viewer');
+    const scrollTarget = viewer && !viewer.hidden && !$('outlook-daylight').hidden
+      ? viewer
+      : $('schedule-time-label');
+    scrollTarget.scrollIntoView({behavior: 'smooth', block: 'start'});
+    $('schedule-kind').focus({preventScroll: true});
   };
   const remove = document.createElement('button');
   remove.type = 'button';
@@ -1033,7 +1040,8 @@ function savedDomeMarkers() {
 }
 function syncSunPicker() {
   const {hasLocation, lat, lon, facing} = syncLocationSummary();
-  if ($('schedule-outlook').hidden || $('outlook-daylight').hidden) return;
+  const viewer = $('sun-viewer');
+  if ($('schedule-outlook').hidden || $('outlook-daylight').hidden || viewer?.hidden) return;
   const picker = ensureSunPicker();
   if (!picker) return;
   const latitude = hasLocation ? lat : (savedSchedule?.location?.latitude ?? 40.0);
@@ -1051,16 +1059,28 @@ function syncSunPicker() {
     savedSunRules: savedDomeMarkers(),
   });
 }
+function syncScheduleCancel() {
+  const cancel = $('schedule-cancel');
+  if (!cancel) return;
+  cancel.hidden = editingTime === undefined && !$('schedule-kind').value && !scheduleDirty;
+}
 function syncScheduleTrigger() {
   const kind = $('schedule-kind').value;
+  const solarKind = kind === 'sunrise' || kind === 'sunset' || kind === 'sun';
   $('schedule-time').hidden = kind !== 'fixed';
   $('schedule-solar').hidden = kind !== 'sunrise' && kind !== 'sunset';
   $('schedule-sun').hidden = kind !== 'sun';
-  if ((kind === 'sunrise' || kind === 'sunset' || kind === 'sun') && !$('schedule-latitude').value)
+  const viewer = $('sun-viewer');
+  if (viewer) {
+    viewer.hidden = !solarKind;
+    if (!solarKind) sunPicker?.stopAnimation();
+  }
+  if (solarKind && !$('schedule-latitude').value)
     document.querySelector('.schedule-location').open = true;
   $('schedule-solar-preview').textContent = '';
   $('schedule-sun-preview').textContent = '';
-  requestAnimationFrame(syncSunPicker);
+  syncScheduleCancel();
+  if (solarKind) requestAnimationFrame(syncSunPicker);
 }
 function schedulePayload(rules, enabled, timezone, location, facing) {
   const payload = {
@@ -1291,7 +1311,13 @@ function draftRule() {
     throw new Error('Enter an offset from 0 to 720 minutes.');
   return {event, offset: offset * Number($('schedule-offset-direction').value)};
 }
-$('schedule-kind').onchange = syncScheduleTrigger;
+$('schedule-kind').onchange = () => {
+  syncScheduleTrigger();
+  const viewer = $('sun-viewer');
+  if (viewer && !viewer.hidden && !$('outlook-daylight').hidden) {
+    viewer.scrollIntoView({behavior: 'smooth', block: 'start'});
+  }
+};
 async function previewSolarRule(outputId, buttonId) {
   const output = $(outputId);
   const button = $(buttonId);
@@ -1358,11 +1384,27 @@ $('sun-edit-location').onclick = () => {
   details.scrollIntoView({behavior: 'smooth', block: 'nearest'});
   ($('schedule-latitude').value ? $('schedule-latitude') : $('schedule-address')).focus();
 };
+$('schedule-cancel').onclick = () => {
+  sunPicker?.stopAnimation();
+  if (savedSchedule) {
+    showSchedule(savedSchedule);
+    $('schedule-status').textContent = 'Edit cancelled.';
+    return;
+  }
+  editingTime = undefined;
+  scheduleDirty = false;
+  $('schedule-time-label').textContent = 'Add a capture';
+  $('schedule-kind').value = '';
+  $('schedule-time').value = '';
+  syncScheduleTrigger();
+  $('schedule-status').textContent = 'Edit cancelled.';
+};
 function scheduleEdited() {
   scheduleDirty = true;
   $('schedule-solar-preview').textContent = '';
   $('schedule-sun-preview').textContent = '';
   $('schedule-status').textContent = 'Unsaved changes';
+  syncScheduleCancel();
 }
 let outlookKey;
 let locationPreviewDelay;
