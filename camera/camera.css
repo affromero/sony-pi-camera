@@ -53,6 +53,7 @@ dialog{border:0;padding:0;border-radius:14px;width:min(1100px,calc(100vw - 32px)
 .outlook-heading h3,.outlook-weather{margin:0}
 #outlook-date,.outlook-sun,.outlook-shot span{font-size:.82rem;color:#4b5969}
 #outlook-daylight{display:grid;gap:.6rem}
+.sun-viewer:not([hidden]){display:grid;gap:.6rem}
 .outlook-sun{display:flex;justify-content:space-between;gap:.75rem;margin:.1rem 0 0}
 .outlook-sun div:last-child{text-align:right}
 .outlook-sun strong,.outlook-shot strong{display:block;font-size:1rem;color:#17273a;font-variant-numeric:tabular-nums}

@@ -900,9 +900,9 @@ function scheduleRow(rule) {
       $('schedule-sun-direction').value = sunRule.direction;
     }
     syncScheduleTrigger();
-    const stage = document.querySelector('.sun-stage');
-    const scrollTarget = $('schedule-kind').value === 'sun' && stage && !$('outlook-daylight').hidden
-      ? stage
+    const viewer = $('sun-viewer');
+    const scrollTarget = viewer && !viewer.hidden && !$('outlook-daylight').hidden
+      ? viewer
       : $('schedule-time-label');
     scrollTarget.scrollIntoView({behavior: 'smooth', block: 'start'});
     $('schedule-kind').focus({preventScroll: true});
@@ -1040,7 +1040,8 @@ function savedDomeMarkers() {
 }
 function syncSunPicker() {
   const {hasLocation, lat, lon, facing} = syncLocationSummary();
-  if ($('schedule-outlook').hidden || $('outlook-daylight').hidden) return;
+  const viewer = $('sun-viewer');
+  if ($('schedule-outlook').hidden || $('outlook-daylight').hidden || viewer?.hidden) return;
   const picker = ensureSunPicker();
   if (!picker) return;
   const latitude = hasLocation ? lat : (savedSchedule?.location?.latitude ?? 40.0);
@@ -1065,15 +1066,21 @@ function syncScheduleCancel() {
 }
 function syncScheduleTrigger() {
   const kind = $('schedule-kind').value;
+  const solarKind = kind === 'sunrise' || kind === 'sunset' || kind === 'sun';
   $('schedule-time').hidden = kind !== 'fixed';
   $('schedule-solar').hidden = kind !== 'sunrise' && kind !== 'sunset';
   $('schedule-sun').hidden = kind !== 'sun';
-  if ((kind === 'sunrise' || kind === 'sunset' || kind === 'sun') && !$('schedule-latitude').value)
+  const viewer = $('sun-viewer');
+  if (viewer) {
+    viewer.hidden = !solarKind;
+    if (!solarKind) sunPicker?.stopAnimation();
+  }
+  if (solarKind && !$('schedule-latitude').value)
     document.querySelector('.schedule-location').open = true;
   $('schedule-solar-preview').textContent = '';
   $('schedule-sun-preview').textContent = '';
   syncScheduleCancel();
-  requestAnimationFrame(syncSunPicker);
+  if (solarKind) requestAnimationFrame(syncSunPicker);
 }
 function schedulePayload(rules, enabled, timezone, location, facing) {
   const payload = {
@@ -1306,8 +1313,9 @@ function draftRule() {
 }
 $('schedule-kind').onchange = () => {
   syncScheduleTrigger();
-  if ($('schedule-kind').value === 'sun' && !$('outlook-daylight').hidden) {
-    document.querySelector('.sun-stage')?.scrollIntoView({behavior: 'smooth', block: 'start'});
+  const viewer = $('sun-viewer');
+  if (viewer && !viewer.hidden && !$('outlook-daylight').hidden) {
+    viewer.scrollIntoView({behavior: 'smooth', block: 'start'});
   }
 };
 async function previewSolarRule(outputId, buttonId) {
