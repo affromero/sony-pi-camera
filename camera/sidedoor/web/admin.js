@@ -3,15 +3,15 @@ import { mountTimelapse } from './timelapse.js';
 
 const byId = (id) => document.getElementById(id);
 const status = byId('admin-status');
-const menu = byId('admin-menu');
 const inviteLink = byId('invite-link');
 const sessions = byId('viewer-sessions');
 const disconnectViewers = byId('disconnect-viewers');
 const sessionStatus = byId('viewer-session-status');
 const ai = byId('ai');
+const aiSection = byId('ai-section');
+const previewSleepSection = byId('preview-sleep-section');
 const previewIdle = byId('preview-idle');
 const previewSettingsStatus = byId('preview-settings-status');
-const activity = byId('viewer-activity');
 const activityStatus = byId('viewer-activity-status');
 const activityList = byId('viewer-activity-list');
 const viewerMap = byId('viewer-map');
@@ -20,7 +20,12 @@ const viewerKinds = { family: 'Family', invitation: 'Invited', wifi: 'Local Wi-F
 let mapPaths;
 let activityTimer;
 let generation = 0;
+let currentTab = document.body.dataset.activeTab || 'live';
 const qrCleanup = new Map();
+
+if (previewSleepSection) byId('preview-sleep-slot')?.replaceWith(previewSleepSection);
+if (aiSection) byId('schedule-ai-slot')?.replaceWith(aiSection);
+
 function clearQr(container) {
   qrCleanup.get(container)?.();
   qrCleanup.delete(container);
@@ -57,6 +62,7 @@ async function loadSessions(current) {
   if (generation !== current) return;
   const rows = data.sessions.map(({ id, expiresAt, kind }) => {
     const button = document.createElement('button');
+    button.type = 'button';
     button.title = 'Sign this viewer out on their device';
     const label = kind === 'family' ? 'Family viewer' : 'Invited viewer';
     button.textContent = label + ' · Sign out · Expires ' + new Date(expiresAt).toLocaleString();
@@ -83,11 +89,15 @@ function renderActivity(viewers) {
   activityList.replaceChildren(...rows);
   activityStatus.textContent = viewers.length === 0 ? 'Nobody is watching live.'
     : viewers.length === 1 ? '1 live preview' : viewers.length + ' live previews';
+  const dark = window.matchMedia?.('(prefers-color-scheme: dark)').matches;
+  const palette = dark
+    ? ['#434a54', '#60a5fa', '#3b82f6', '#1d4ed8']
+    : ['#adb9c8', '#548dea', '#2365cb', '#194594'];
   const context = viewerMap.getContext('2d');
   context.clearRect(0, 0, viewerMap.width, viewerMap.height);
   for (const [country, path] of mapPaths) {
     const count = counts.get(country) ?? 0;
-    context.fillStyle = ['#adb9c8', '#548dea', '#2365cb', '#194594'][Math.min(count, 3)];
+    context.fillStyle = palette[Math.min(count, 3)];
     context.fill(path, 'evenodd');
   }
 }
@@ -95,8 +105,7 @@ function renderActivity(viewers) {
 async function updateActivity() {
   clearTimeout(activityTimer);
   const current = generation;
-  const visible = () => current === generation && activity.open &&
-    menu.matches(':popover-open') && !document.hidden;
+  const visible = () => current === generation && currentTab === 'access' && !document.hidden;
   if (!visible()) return;
   try {
     const { viewers } = await get('/live-viewers');
@@ -115,9 +124,10 @@ async function updateActivity() {
   }
 }
 
-activity.addEventListener('toggle', updateActivity);
-menu.addEventListener('toggle', updateActivity);
 document.addEventListener('visibilitychange', updateActivity);
+window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener?.('change', () => {
+  if (currentTab === 'access') void updateActivity();
+});
 
 const aiProvider = byId('ai-provider');
 const aiModel = byId('ai-model');
@@ -185,12 +195,23 @@ function renderAi(data) {
   renderAiModels(data.model);
 }
 
+async function loadAiConfig() {
+  await act(async (current) => {
+    const data = await get('/ai');
+    if (generation !== current) return;
+    renderAi(data);
+  }, aiStatus);
+}
+
 aiProvider.onchange = () => renderAiModels();
 aiModel.onchange = updateAiModelField;
 ai.oninput = () => {
   aiStatus.textContent = '';
   refreshAiActions();
 };
+aiSection?.addEventListener('toggle', () => {
+  if (aiSection.open && !savedAi) void loadAiConfig();
+});
 
 byId('preview-settings').onsubmit = (event) => {
   event.preventDefault();
@@ -210,9 +231,7 @@ byId('preview-settings').onsubmit = (event) => {
 
 byId('show-admin-qr').onclick = () => act((current) =>
   showQr(byId('admin-qr'), location.origin + '/', current));
-sessions.closest('details').addEventListener('toggle', () => {
-  if (sessions.closest('details').open) void act(loadSessions, sessionStatus);
-});
+
 disconnectViewers.onclick = () => act(async (current) => {
   if (!confirm('Sign out all current viewers? Family members can sign in again with their password.')) return;
   disconnectViewers.disabled = true;
@@ -227,6 +246,7 @@ disconnectViewers.onclick = () => act(async (current) => {
     disconnectViewers.disabled = false;
   }
 }, sessionStatus);
+
 checkAi.onclick = () => act(async (current) => {
   const draft = aiDraft();
   const fingerprint = aiFingerprint(draft);
@@ -250,6 +270,7 @@ checkAi.onclick = () => act(async (current) => {
     refreshAiActions();
   }
 }, aiStatus);
+
 byId('issue').onsubmit = (event) => {
   event.preventDefault();
   void act(async (current) => {
@@ -266,6 +287,7 @@ byId('issue').onsubmit = (event) => {
     await showQr(byId('invite-qr'), inviteLink.value, current);
   });
 };
+
 ai.onsubmit = (event) => {
   event.preventDefault();
   if (saveAi.disabled) return;
@@ -284,39 +306,61 @@ ai.onsubmit = (event) => {
   }, aiStatus);
 };
 
-menu.addEventListener('toggle', () => {
-  if (menu.matches(':popover-open')) {
-    void act(async (current) => {
-      const [session, data] = await Promise.all([get('/session'), get('/ai')]);
-      if (generation !== current) return;
-      previewIdle.value = session.idleSeconds;
-      renderAi(data);
-    });
-    return;
-  }
-  generation++;
-  clearQr(byId('admin-qr'));
-  clearQr(byId('invite-qr'));
-  byId('confirm-password').value = '';
-  aiKey.value = '';
-  testedAi = undefined;
-  aiStatus.textContent = '';
-  refreshAiActions();
-});
-
-const adminMain = document.querySelector('main');
-if (adminMain) {
+let adminTimelapse = null;
+const timelapseTarget = byId('timelapse-slot') || document.querySelector('main');
+if (timelapseTarget) {
   const timelapseSection = document.createElement('section');
   timelapseSection.id = 'timelapse';
   timelapseSection.hidden = true;
-  adminMain.append(timelapseSection);
-  const adminTimelapse = mountTimelapse(timelapseSection);
-  void adminTimelapse.refresh();
+  if (timelapseTarget.id === 'timelapse-slot') timelapseTarget.replaceWith(timelapseSection);
+  else timelapseTarget.append(timelapseSection);
+  adminTimelapse = mountTimelapse(timelapseSection);
   window.addEventListener('pagehide', () => adminTimelapse.pause());
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) void adminTimelapse.refresh();
+    if (!document.hidden && currentTab === 'photos') void adminTimelapse.refresh();
   });
   setInterval(() => {
-    if (!document.hidden) void adminTimelapse.refresh();
+    if (!document.hidden && currentTab === 'photos') void adminTimelapse.refresh();
   }, 60000);
 }
+
+void act(async (current) => {
+  const session = await get('/session');
+  if (generation !== current) return;
+  previewIdle.value = session.idleSeconds;
+}, previewSettingsStatus);
+
+function onTabChange(tab, previous) {
+  currentTab = tab;
+  if (previous === 'access' && tab !== 'access') {
+    generation++;
+    clearTimeout(activityTimer);
+    clearQr(byId('admin-qr'));
+    clearQr(byId('invite-qr'));
+    byId('confirm-password').value = '';
+    inviteLink.value = '';
+    inviteLink.hidden = inviteLink.labels[0].hidden = true;
+  }
+  if (previous === 'schedule' && tab !== 'schedule') {
+    aiKey.value = '';
+    testedAi = undefined;
+    aiStatus.textContent = '';
+    refreshAiActions();
+  }
+  if (previous === 'photos' && tab !== 'photos') {
+    adminTimelapse?.pause();
+  }
+  if (tab === 'access') {
+    void updateActivity();
+    void act(loadSessions, sessionStatus);
+  } else if (tab === 'schedule') {
+    if (!savedAi) void loadAiConfig();
+  } else if (tab === 'photos') {
+    void adminTimelapse?.refresh();
+  }
+}
+
+window.addEventListener('camera:tab', ({ detail }) => {
+  onTabChange(detail.tab, detail.previous);
+});
+onTabChange(currentTab, null);

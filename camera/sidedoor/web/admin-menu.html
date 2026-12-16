@@ -1,65 +1,85 @@
-<section id="admin-menu" popover aria-labelledby="admin-menu-title">
-        <div class="settings-heading">
-          <h2 id="admin-menu-title">Camera administration</h2>
-          <button type="button" popovertarget="admin-menu" popovertargetaction="hide" aria-label="Close administration" title="Dismiss this menu">Close</button>
-        </div>
-        <details>
-          <summary title="Choose how long the viewer streams without interaction">Preview sleep</summary>
-          <form id="preview-settings">
-            <label for="preview-idle">Sleep after inactivity (seconds)</label>
-            <input id="preview-idle" type="number" min="5" max="300" step="1" required>
-            <button type="submit" title="Save the preview inactivity timeout">Save timeout</button>
-            <p id="preview-settings-status" role="status"></p>
-          </form>
-        </details>
-        <details>
-          <summary title="Share the camera admin sign-in page">Camera access</summary>
-          <button id="show-admin-qr" type="button" title="Show a scannable link to the admin password prompt">Show admin login QR code</button>
-          <div id="admin-qr" class="access-qr" role="img" aria-label="QR code for the camera admin login" hidden></div>
-        </details>
-        <details id="viewer-activity">
-          <summary title="See who is receiving the live preview">Live viewers</summary>
-          <p>Approximate country by IP. Wi-Fi viewers appear in the list.</p>
-          <canvas id="viewer-map" width="720" height="360" role="img" aria-label="Viewer count by country"></canvas>
-          <p class="viewer-map-legend">Darker blue means more live previews.</p>
-          <p id="viewer-activity-status" role="status"></p>
-          <ul id="viewer-activity-list"></ul>
-        </details>
-        <details>
-          <summary title="Invite a viewer or revoke an existing viewer session">Viewer invitations</summary>
-          <form id="issue">
-            <label for="confirm-password">Admin password</label>
-            <input id="confirm-password" type="password" autocomplete="current-password" required>
-            <button type="submit" title="Create a link and QR code one viewer can redeem">Create single-use invitation</button>
-            <label for="invite-link" hidden>Invitation link</label>
-            <input id="invite-link" type="text" readonly hidden>
-            <div id="invite-qr" class="access-qr" role="img" aria-label="QR code for the single-use viewer invitation" hidden></div>
-          </form>
-          <button id="disconnect-viewers" type="button" title="Sign out all current family and invitation viewers">Disconnect signed-in viewers</button>
+<div id="admin-console" class="access-console">
+  <div class="panel-header">
+    <div class="panel-title-row">
+      <h2 id="access-heading">Access &amp; viewers</h2>
+    </div>
+    <p id="admin-status" role="status"></p>
+  </div>
+  <div class="access-grid">
+    <section id="viewer-activity" class="panel-card access-viewers" aria-labelledby="viewer-activity-title">
+      <div class="section-heading">
+        <h3 id="viewer-activity-title">Live viewers</h3>
+        <p id="viewer-activity-status" role="status"></p>
+      </div>
+      <p class="hint">Approximate country by IP. Wi-Fi viewers appear in the list.</p>
+      <canvas id="viewer-map" width="720" height="360" role="img" aria-label="Viewer count by country"></canvas>
+      <p class="viewer-map-legend hint">Darker blue means more live previews.</p>
+      <ul id="viewer-activity-list"></ul>
+    </section>
+
+    <div class="access-controls-col">
+      <section class="panel-card" aria-labelledby="viewer-invitations-title">
+        <h3 id="viewer-invitations-title">Viewer invitations</h3>
+        <form id="issue" class="admin-form">
+          <label for="confirm-password">Admin password</label>
+          <input id="confirm-password" type="password" autocomplete="current-password" required>
+          <button class="primary" type="submit" title="Create a link and QR code one viewer can redeem">Create single-use invitation</button>
+          <label for="invite-link" hidden>Invitation link</label>
+          <input id="invite-link" type="text" readonly hidden>
+          <div id="invite-qr" class="access-qr" role="img" aria-label="QR code for the single-use viewer invitation" hidden></div>
+        </form>
+        <div class="access-sessions">
+          <div class="section-heading">
+            <h4>Signed-in viewers</h4>
+            <button class="secondary" id="disconnect-viewers" type="button" title="Sign out all current family and invitation viewers">Disconnect all</button>
+          </div>
           <p id="viewer-session-status" role="status"></p>
           <div id="viewer-sessions"></div>
-        </details>
-        <div id="admin-schedule-slot"></div>
-        <details>
-          <summary title="Choose how a vision model advises the camera before a shot">AI advice for scheduled captures</summary>
-          <form id="ai">
-            <label><input id="ai-enabled" type="checkbox"> Analyze a preview before each scheduled shot</label>
-            <label><input id="ai-required" type="checkbox"> Require AI advice before capture</label>
-            <label for="ai-provider">Provider</label>
-            <select id="ai-provider"><option value="">Choose provider</option></select>
-            <label for="ai-model">Vision model</label>
-            <select id="ai-model"></select>
-            <label id="ai-custom-model-label" for="ai-custom-model" hidden>Model ID</label>
-            <input id="ai-custom-model" type="text" maxlength="120" hidden>
-            <label id="ai-key-label" for="ai-key" hidden>Provider API key</label>
-            <input id="ai-key" type="password" maxlength="4096" autocomplete="off" hidden>
-            <p id="ai-cli-help" hidden>Uses the CLI login on the Pi. Install and sign in to the CLI on the Pi first.</p>
-            <label for="ai-prompt">Photo goal</label>
-            <textarea id="ai-prompt" maxlength="2000" rows="4"></textarea>
-            <button id="check-ai" type="button" title="Test the selected model on a sample image">Test model</button>
-            <button id="save-ai" type="submit" title="Save the tested model and photo goal" disabled>Save AI settings</button>
-            <p id="ai-status" role="status"></p>
-          </form>
-        </details>
-        <p id="admin-status" role="status"></p>
+        </div>
       </section>
+
+      <section class="panel-card" aria-labelledby="camera-access-title">
+        <h3 id="camera-access-title">Camera access</h3>
+        <p class="hint">Share the camera admin sign-in page on another device.</p>
+        <button class="secondary" id="show-admin-qr" type="button" title="Show a scannable link to the admin password prompt">Show admin login QR code</button>
+        <div id="admin-qr" class="access-qr" role="img" aria-label="QR code for the camera admin login" hidden></div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<section id="preview-sleep-section" class="settings-subsection" aria-labelledby="preview-sleep-title">
+  <h3 id="preview-sleep-title">Preview sleep</h3>
+  <form id="preview-settings" class="admin-form preview-sleep-form">
+    <label for="preview-idle">Sleep after inactivity (seconds)</label>
+    <div class="preview-sleep-row">
+      <input id="preview-idle" type="number" min="5" max="300" step="1" required>
+      <button class="secondary" type="submit" title="Save the preview inactivity timeout">Save</button>
+    </div>
+    <p id="preview-settings-status" role="status"></p>
+  </form>
+</section>
+
+<details id="ai-section" class="panel-card schedule-ai">
+  <summary title="Choose how a vision model advises the camera before a shot">AI advice for scheduled captures</summary>
+  <form id="ai" class="admin-form">
+    <label class="checkbox-row"><input id="ai-enabled" type="checkbox"> Analyze a preview before each scheduled shot</label>
+    <label class="checkbox-row"><input id="ai-required" type="checkbox"> Require AI advice before capture</label>
+    <label for="ai-provider">Provider</label>
+    <select id="ai-provider"><option value="">Choose provider</option></select>
+    <label for="ai-model">Vision model</label>
+    <select id="ai-model"></select>
+    <label id="ai-custom-model-label" for="ai-custom-model" hidden>Model ID</label>
+    <input id="ai-custom-model" type="text" maxlength="120" hidden>
+    <label id="ai-key-label" for="ai-key" hidden>Provider API key</label>
+    <input id="ai-key" type="password" maxlength="4096" autocomplete="off" hidden>
+    <p id="ai-cli-help" class="hint" hidden>Uses the CLI login on the Pi. Install and sign in to the CLI on the Pi first.</p>
+    <label for="ai-prompt">Photo goal</label>
+    <textarea id="ai-prompt" maxlength="2000" rows="4"></textarea>
+    <div class="admin-form-actions">
+      <button class="secondary" id="check-ai" type="button" title="Test the selected model on a sample image">Test model</button>
+      <button class="primary" id="save-ai" type="submit" title="Save the tested model and photo goal" disabled>Save AI settings</button>
+    </div>
+    <p id="ai-status" role="status"></p>
+  </form>
+</details>

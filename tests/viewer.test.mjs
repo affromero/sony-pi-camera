@@ -363,8 +363,9 @@ test('keeps viewer invitations read-only and admin AI credentials private', { ti
   assert.equal(controls.status, 200);
   assert.match(controls.data.toString(), /<body data-sidedoor>/);
   assert.match(controls.data.toString(), /id="focus-target"/);
-  assert.match(controls.data.toString(), /popovertarget="admin-menu"/);
-  assert.match(controls.data.toString(), /id="admin-menu" popover/);
+  assert.match(controls.data.toString(), /id="tab-access"[^>]*aria-controls="panel-access"/);
+  assert.match(controls.data.toString(), /id="admin-console"/);
+  assert.doesNotMatch(controls.data.toString(), /popovertarget="admin-menu"/);
   assert.equal((await post('/api/schedule/test', {})).status, 401);
   const address = await post('/api/schedule/address', {query:'500 S Columbus Drive'}, owner.cookie);
   assert.equal(address.status, 200);

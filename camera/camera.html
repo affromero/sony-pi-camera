@@ -1,125 +1,323 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sony Pi Camera</title><link rel="stylesheet" href="/camera.css"><script defer src="/sun-picker.js"></script><script defer src="/camera.js"></script></head>
-<body><header><a href="/" aria-label="Sony Pi Camera home" title="Go to camera home">Sony Pi Camera</a>
-<div id="battery" aria-label="Camera battery" role="group">
-<svg viewBox="0 0 33 16" width="33" height="16" aria-hidden="true">
-<rect x="1" y="1" width="27" height="14" rx="4" fill="none" stroke="currentColor"/>
-<rect x="3" y="3" width="0" height="10" rx="2" id="battery-fill"/>
-<path d="M30 5q4 3 0 6z" fill="currentColor"/></svg>
-<div><strong id="battery-level">Unavailable</strong><small id="battery-state"></small></div></div>
-<div class="sidedoor-actions">
-<button type="button" id="controls-lock" title="End your camera session on this device">Sign out</button>
-<button type="button" popovertarget="admin-menu" aria-label="Camera administration" title="Manage access, capture schedules and AI advice">☰</button>
-</div></header>
-<div id="login" class="login" hidden><form id="login-form"><h1>Camera access</h1><p>Enter the camera access key for this Pi.</p><label>Access key <input id="access-key" type="password" required autocomplete="off"></label><button type="submit">Open camera</button><p id="login-error" role="alert"></p></form></div>
-<main><div class="heading"><div><p>SONY α7 III</p><h1>Camera</h1></div><span id="status" role="status">Connecting…</span></div>
-<fieldset id="camera-controls" aria-label="Camera controls">
-<div class="workspace"><section class="viewer"><div class="preview"><img id="preview" alt="Live camera preview"><button id="focus-target" aria-label="Focus on live preview. Press Enter to focus at the center." title="Click or tap to focus" hidden></button><span id="focus-marker" aria-hidden="true" hidden></span><span id="mag-selection" hidden></span><output id="camera-activity" role="status" hidden></output><p id="preview-message">Connecting to camera…</p></div><div class="toolbar"><div class="preview-tools"><button type="button" id="admin-preview-sleep" class="secondary" title="Pause live preview until you resume it">Sleep preview</button><span id="preview-status" role="status">Live preview</span></div><button id="capture" class="shutter" aria-label="Take photo" title="Take photo"><span></span></button><span id="capture-status"></span></div>
-<div class="mag-tools"><button class="secondary" id="mag-select" disabled>Select area to magnify</button><button class="secondary" id="mag-exit" hidden>Full frame</button><output id="mag-level">1×</output><span id="mag-help" role="status"></span></div></section>
-<aside>
-<h2>Camera settings</h2><div class="settings-scroll" tabindex="0" aria-label="Camera settings list"><p class="hint" id="mode">Reading shooting mode…</p><p class="hint">Aperture range: Sigma 35mm F1.2 DG DN Art. Update this configuration if the lens changes.</p><div id="settings"></div></div></aside></div>
-</fieldset>
-<details id="capture-schedule" class="library schedule">
-<summary title="Choose when the camera takes photos automatically">Scheduled captures</summary>
-<form id="schedule-form"><fieldset id="schedule-fields" disabled>
-<div class="schedule-zone"><label for="schedule-zone">Time zone</label>
-<input id="schedule-zone" list="schedule-zones" required placeholder="America/Chicago">
-<button class="secondary" type="button" id="schedule-local-zone" hidden>Use my time zone</button></div>
-<datalist id="schedule-zones"></datalist>
-<details class="schedule-location">
-<summary id="schedule-location-summary">Camera location</summary>
-<button class="secondary" type="button" id="schedule-use-location" title="Ask this device for its precise location">Use my location</button>
-<p id="schedule-location-status" role="status"></p>
-<div class="schedule-zone"><label for="schedule-address">Search for an address</label>
-<input id="schedule-address" type="search" maxlength="160" autocomplete="off" placeholder="Street address and city">
-<ul id="schedule-address-results" class="schedule-address-results" aria-label="Suggested addresses" hidden></ul>
-<p id="schedule-address-status" role="status"></p></div>
-<details id="schedule-globe-picker">
-<summary>Pick on the globe</summary>
-<p>Drag to rotate, zoom in, then click or tap to drop a pin.</p>
-<div id="schedule-globe" aria-label="Camera location globe"></div>
-<button class="secondary" type="button" id="schedule-globe-center" disabled>Drop pin at map center</button>
-<p id="schedule-globe-status" role="status"></p>
-</details>
-<div class="schedule-zone"><label for="schedule-latitude">Latitude</label><input id="schedule-latitude" type="number" min="-90" max="90" step="any">
-<label for="schedule-longitude">Longitude</label><input id="schedule-longitude" type="number" min="-180" max="180" step="any"></div>
-<div class="schedule-zone"><label for="schedule-facing">Camera facing (°)</label>
-<div class="schedule-facing-row"><input id="schedule-facing" type="number" min="0" max="360" step="1" placeholder="90 (East)">
-<div class="schedule-facing-presets" role="group" aria-label="Camera compass direction">
-<button class="secondary" type="button" data-facing="0" title="North (0°)">N</button>
-<button class="secondary" type="button" data-facing="90" title="East (90°)">E</button>
-<button class="secondary" type="button" data-facing="180" title="South (180°)">S</button>
-<button class="secondary" type="button" data-facing="270" title="West (270°)">W</button></div></div></div>
-<p>Use this device’s location when you’re near the camera. Address search uses <a href="https://photon.komoot.io/" target="_blank" rel="noopener noreferrer">Photon</a> and <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>. Weather uses rounded coordinates.</p>
-</details>
-<section id="schedule-outlook" class="schedule-outlook" aria-labelledby="schedule-outlook-title" hidden>
-<header class="outlook-heading"><h3 id="schedule-outlook-title">Tomorrow</h3><span id="outlook-date"></span></header>
-<div id="sun-location-bar" class="sun-location-bar"><span id="sun-location-text"></span><button class="secondary" type="button" id="sun-edit-location">Edit GPS</button></div>
-<div class="outlook-shot" id="outlook-shot"><span>Next scheduled shot</span><strong id="outlook-next"></strong></div>
-<p id="outlook-weather" class="outlook-weather" role="status"></p>
-<div class="outlook-meta"><a id="outlook-source" href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer" hidden>Open-Meteo forecast</a>
-<p class="sun-source">Sun path calculated offline from GPS coordinates (NOAA / <code>astral</code>), refreshed daily on the Pi.</p></div>
-<div id="outlook-daylight">
-<div class="outlook-sun"><div>Sunrise<strong id="outlook-sunrise"></strong></div><div>Sunset<strong id="outlook-sunset"></strong></div></div>
-<div id="sun-viewer" class="sun-viewer" hidden>
-<div class="sun-stage"><canvas id="sun-dome" aria-label="Interactive 3D sun path sky dome"></canvas>
-<div class="sun-stage-bar">
-<div class="sun-stage-group" role="group" aria-label="3D view angle">
-<button class="sun-chip" type="button" id="sun-view-orbit" aria-pressed="true">3D</button>
-<button class="sun-chip" type="button" id="sun-view-facing" aria-pressed="false">E view</button>
-<button class="sun-chip" type="button" id="sun-view-top" aria-pressed="false">Top</button></div>
-<div class="sun-stage-group" role="group" aria-label="Sun path animation">
-<button class="sun-chip" type="button" id="sun-play-day" aria-pressed="false">Play day</button>
-<button class="sun-chip" type="button" id="sun-play-year" aria-pressed="false">Play year</button></div></div>
-<p class="sun-stage-hint">Drag sun along arc to pick an angle · Drag sky to orbit</p></div>
-<div class="sun-readout">
-<div><span id="sun-date-label">Tomorrow</span><strong id="sun-time-readout">—</strong></div>
-<div><span>Elevation</span><strong id="sun-elevation-readout">—</strong></div>
-<div><span>Azimuth</span><strong id="sun-azimuth-readout">—</strong></div>
-<div><span>Camera view</span><strong id="sun-relation-readout">—</strong></div></div>
-<p id="sun-reach-readout" class="sun-reach"></p></div></div>
-</section>
-<div class="schedule-zone"><div class="schedule-draft-head"><label for="schedule-kind" id="schedule-time-label">Add a capture</label><button class="secondary schedule-cancel-btn" type="button" id="schedule-cancel" hidden title="Discard the current capture draft">Cancel</button></div>
-<select id="schedule-kind"><option value="">Choose trigger</option><option value="sun">Sun angle</option><option value="fixed">Fixed time</option>
-<option value="sunrise">Sunrise</option><option value="sunset">Sunset</option></select>
-<input id="schedule-time" type="time" aria-label="Capture time" hidden>
-<div id="schedule-solar" hidden>
-<div class="schedule-time"><label for="schedule-offset">Offset</label><input id="schedule-offset" type="number" min="0" max="720" value="0">
-<select id="schedule-offset-direction" aria-label="Minutes before or after"><option value="1">minutes after</option><option value="-1">minutes before</option></select></div>
-</div>
-<div id="schedule-sun" class="sun-picker" hidden>
-<div class="sun-presets" role="group" aria-label="Common sun angles">
-<button class="secondary" type="button" data-sun-el="-6" data-sun-dir="rising">Dawn −6°</button>
-<button class="secondary" type="button" data-sun-el="0" data-sun-dir="rising">Horizon 0°</button>
-<button class="secondary" type="button" data-sun-el="5" data-sun-dir="rising">Golden +5°</button>
-<button class="secondary" type="button" data-sun-el="15" data-sun-dir="rising">Low +15°</button>
-<button class="secondary" type="button" data-sun-el="5" data-sun-dir="setting">Dusk +5°</button>
-<button class="secondary" type="button" data-sun-el="-4" data-sun-dir="setting">Twilight −4°</button></div>
-<div class="sun-controls">
-<label class="sun-slider-label" for="schedule-elevation-slider">Elevation angle<input id="schedule-elevation-slider" type="range" min="-18" max="89" step="0.5" value="5"></label>
-<div class="schedule-time"><label for="schedule-elevation">Degrees</label><input id="schedule-elevation" type="number" min="-18" max="89" step="0.1" value="5">
-<select id="schedule-sun-direction" aria-label="Sun rising or setting"><option value="rising">Rising (east)</option><option value="setting">Setting (west)</option></select></div></div>
-</div></div>
-<div class="schedule-actions">
-<button class="secondary" type="submit" title="Apply the selected daily capture times and time zone">Save schedule</button>
-<button class="secondary" type="button" id="schedule-test" title="Run the scheduled capture job once with saved settings">Test now</button>
-</div>
-<section class="schedule-list" aria-labelledby="schedule-list-title">
-<h3 id="schedule-list-title">Saved capture times</h3>
-<ul id="schedule-times"></ul>
-<p id="schedule-empty">No saved times.</p>
-</section>
-</fieldset></form><p role="status" id="schedule-status"></p>
-<p id="schedule-next" hidden></p>
-<button class="secondary" id="schedule-retry" hidden>Retry loading schedule</button></details>
-<section class="library"><div class="library-heading"><div class="library-title"><h2>Photos on the Pi</h2><span id="photos-count" class="library-count"></span></div><div id="photos-nav" class="library-nav" role="group" aria-label="Browse photos" hidden><button class="secondary" type="button" id="photos-prev" aria-label="Previous photos" title="Scroll to newer photos">Prev</button><button class="secondary" type="button" id="photos-next" aria-label="Next photos" title="Scroll to older photos">Next</button></div></div>
-<div class="gallery-filters">
-<label>Type <select id="photo-kind"><option value="all">All</option><option value="sunrise">Sunrise</option><option value="sunset">Sunset</option><option value="fixed">Fixed time</option><option value="manual">Manual</option></select></label>
-<label>Saved from <input type="date" id="photo-from"></label>
-<label>Through <input type="date" id="photo-through"></label>
-<label>Sort by <select id="photo-sort"><option value="new">Newest first</option><option value="old">Oldest first</option></select></label>
-</div><div id="photos" class="photos"></div><p id="photos-message" role="status"></p></section></main>
-<dialog id="photo-dialog"><div class="modal"><div class="modal-bar"><span id="modal-name"></span><div><button id="modal-zoom" disabled>100%</button><button id="modal-download">Download</button><button id="modal-delete">Delete</button><button id="modal-close" aria-label="Close">✕</button></div></div>
-<div class="modal-image"><img id="modal-photo" alt=""><div id="photo-loading"><strong id="load-percent"></strong><progress id="load-progress" max="100" aria-label="Original photo download"></progress><small id="load-bytes"></small></div><p id="modal-status" role="status" hidden></p></div></div></dialog>
-<!-- camera-administration -->
-</body></html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Sony Pi Camera</title>
+  <link rel="stylesheet" href="/camera.css">
+  <script defer src="/sun-picker.js"></script>
+  <script defer src="/camera.js"></script>
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-inner">
+      <a class="brand" href="/" aria-label="Sony Pi Camera home" title="Go to camera home">Sony α7 III</a>
+      <nav class="console-tabs" role="tablist" aria-label="Camera console">
+        <button type="button" class="console-tab" id="tab-live" role="tab" data-tab="live" aria-controls="panel-live" aria-selected="true">Live</button>
+        <button type="button" class="console-tab" id="tab-schedule" role="tab" data-tab="schedule" aria-controls="panel-schedule" aria-selected="false" tabindex="-1">Schedule</button>
+        <button type="button" class="console-tab" id="tab-photos" role="tab" data-tab="photos" aria-controls="panel-photos" aria-selected="false" tabindex="-1">Photos</button>
+        <button type="button" class="console-tab" id="tab-access" role="tab" data-tab="access" aria-controls="panel-access" aria-selected="false" tabindex="-1" data-sidedoor-only>Access</button>
+      </nav>
+      <div class="header-meta">
+        <span id="status" class="conn-status" role="status">Connecting…</span>
+        <div id="battery" aria-label="Camera battery" role="group">
+          <svg viewBox="0 0 33 16" width="28" height="14" aria-hidden="true">
+            <rect x="1" y="1" width="27" height="14" rx="4" fill="none" stroke="currentColor"/>
+            <rect x="3" y="3" width="0" height="10" rx="2" id="battery-fill"/>
+            <path d="M30 5q4 3 0 6z" fill="currentColor"/>
+          </svg>
+          <div class="battery-text"><strong id="battery-level">Unavailable</strong><small id="battery-state"></small></div>
+        </div>
+        <div class="sidedoor-actions" data-sidedoor-only>
+          <button type="button" id="controls-lock" title="End your camera session on this device">Sign out</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <div id="login" class="login" hidden>
+    <form id="login-form">
+      <h1>Camera access</h1>
+      <p>Enter the camera access key for this Pi.</p>
+      <label>Access key <input id="access-key" type="password" required autocomplete="off"></label>
+      <button type="submit">Open camera</button>
+      <p id="login-error" role="alert"></p>
+    </form>
+  </div>
+
+  <main>
+    <section id="panel-live" class="tab-panel" role="tabpanel" aria-labelledby="tab-live" data-panel="live">
+      <fieldset id="camera-controls" aria-label="Camera controls">
+        <div class="workspace">
+          <section class="viewer">
+            <div class="preview">
+              <img id="preview" alt="Live camera preview">
+              <button id="focus-target" aria-label="Focus on live preview. Press Enter to focus at the center." title="Click or tap to focus" hidden></button>
+              <span id="focus-marker" aria-hidden="true" hidden></span>
+              <span id="mag-selection" hidden></span>
+              <output id="camera-activity" role="status" hidden></output>
+              <p id="preview-message">Connecting to camera…</p>
+            </div>
+            <div class="toolbar">
+              <div class="preview-tools">
+                <button type="button" id="admin-preview-sleep" class="secondary" title="Pause live preview until you resume it">Sleep preview</button>
+                <span id="preview-status" role="status">Live preview</span>
+              </div>
+              <button id="capture" class="shutter" aria-label="Take photo" title="Take photo"><span></span></button>
+              <span id="capture-status"></span>
+            </div>
+            <div class="mag-tools">
+              <button class="secondary" id="mag-select" disabled>Select area to magnify</button>
+              <button class="secondary" id="mag-exit" hidden>Full frame</button>
+              <output id="mag-level">1×</output>
+              <span id="mag-help" role="status"></span>
+            </div>
+          </section>
+          <aside>
+            <h2>Camera settings</h2>
+            <div class="settings-scroll" tabindex="0" aria-label="Camera settings list">
+              <p class="hint" id="mode">Reading shooting mode…</p>
+              <p class="hint">Aperture range: Sigma 35mm F1.2 DG DN Art. Update this configuration if the lens changes.</p>
+              <div id="settings"></div>
+              <div id="preview-sleep-slot" data-sidedoor-only></div>
+            </div>
+          </aside>
+        </div>
+      </fieldset>
+    </section>
+
+    <section id="panel-schedule" class="tab-panel" role="tabpanel" aria-labelledby="tab-schedule" data-panel="schedule" hidden>
+      <section id="capture-schedule" class="schedule" aria-labelledby="schedule-heading">
+        <div class="panel-header">
+          <div class="panel-title-row">
+            <h2 id="schedule-heading">Scheduled captures</h2>
+            <p id="schedule-next" hidden></p>
+          </div>
+          <div class="panel-status-row">
+            <p role="status" id="schedule-status"></p>
+            <button class="secondary" id="schedule-retry" hidden>Retry loading schedule</button>
+          </div>
+        </div>
+        <form id="schedule-form">
+          <fieldset id="schedule-fields" disabled>
+            <div class="schedule-grid">
+              <div class="schedule-visual-col">
+                <section id="schedule-outlook" class="schedule-outlook panel-card" aria-labelledby="schedule-outlook-title" hidden>
+                  <div class="outlook-heading">
+                    <div class="outlook-title-group">
+                      <h3 id="schedule-outlook-title">Tomorrow</h3>
+                      <span id="outlook-date"></span>
+                    </div>
+                    <div class="outlook-shot" id="outlook-shot"><span>Next scheduled shot</span><strong id="outlook-next"></strong></div>
+                  </div>
+                  <div id="sun-location-bar" class="sun-location-bar">
+                    <span id="sun-location-text"></span>
+                    <button class="secondary" type="button" id="sun-edit-location">Edit GPS</button>
+                  </div>
+                  <div id="outlook-daylight">
+                    <div class="outlook-sun">
+                      <div>Sunrise<strong id="outlook-sunrise"></strong></div>
+                      <div>Sunset<strong id="outlook-sunset"></strong></div>
+                    </div>
+                    <div id="sun-viewer" class="sun-viewer" hidden>
+                      <div class="sun-stage">
+                        <canvas id="sun-dome" aria-label="Interactive 3D sun path sky dome"></canvas>
+                        <div class="sun-stage-bar">
+                          <div class="sun-stage-group" role="group" aria-label="3D view angle">
+                            <button class="sun-chip" type="button" id="sun-view-orbit" aria-pressed="true">3D</button>
+                            <button class="sun-chip" type="button" id="sun-view-facing" aria-pressed="false">E view</button>
+                            <button class="sun-chip" type="button" id="sun-view-top" aria-pressed="false">Top</button>
+                          </div>
+                          <div class="sun-stage-group" role="group" aria-label="Sun path animation">
+                            <button class="sun-chip" type="button" id="sun-play-day" aria-pressed="false">Play day</button>
+                            <button class="sun-chip" type="button" id="sun-play-year" aria-pressed="false">Play year</button>
+                          </div>
+                        </div>
+                        <p class="sun-stage-hint">Drag sun along arc to pick an angle · Drag sky to orbit</p>
+                      </div>
+                      <div class="sun-readout">
+                        <div><span id="sun-date-label">Tomorrow</span><strong id="sun-time-readout">—</strong></div>
+                        <div><span>Elevation</span><strong id="sun-elevation-readout">—</strong></div>
+                        <div><span>Azimuth</span><strong id="sun-azimuth-readout">—</strong></div>
+                        <div><span>Camera view</span><strong id="sun-relation-readout">—</strong></div>
+                      </div>
+                      <p id="sun-reach-readout" class="sun-reach"></p>
+                    </div>
+                  </div>
+                  <p id="outlook-weather" class="outlook-weather" role="status"></p>
+                  <div class="outlook-meta">
+                    <a id="outlook-source" href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer" hidden>Open-Meteo forecast</a>
+                    <p class="sun-source">Sun path calculated offline from GPS coordinates (NOAA / <code>astral</code>), refreshed daily on the Pi.</p>
+                  </div>
+                </section>
+
+                <details class="schedule-location panel-card">
+                  <summary id="schedule-location-summary">Camera location</summary>
+                  <div class="schedule-location-body">
+                    <div class="schedule-location-actions">
+                      <button class="secondary" type="button" id="schedule-use-location" title="Ask this device for its precise location">Use my location</button>
+                      <p id="schedule-location-status" role="status"></p>
+                    </div>
+                    <div class="schedule-zone">
+                      <label for="schedule-address">Search for an address</label>
+                      <input id="schedule-address" type="search" maxlength="160" autocomplete="off" placeholder="Street address and city">
+                      <ul id="schedule-address-results" class="schedule-address-results" aria-label="Suggested addresses" hidden></ul>
+                      <p id="schedule-address-status" role="status"></p>
+                    </div>
+                    <details id="schedule-globe-picker">
+                      <summary>Pick on the globe</summary>
+                      <p class="hint">Drag to rotate, zoom in, then click or tap to drop a pin.</p>
+                      <div id="schedule-globe" aria-label="Camera location globe"></div>
+                      <button class="secondary" type="button" id="schedule-globe-center" disabled>Drop pin at map center</button>
+                      <p id="schedule-globe-status" role="status"></p>
+                    </details>
+                    <div class="schedule-coords">
+                      <div class="schedule-zone"><label for="schedule-latitude">Latitude</label><input id="schedule-latitude" type="number" min="-90" max="90" step="any"></div>
+                      <div class="schedule-zone"><label for="schedule-longitude">Longitude</label><input id="schedule-longitude" type="number" min="-180" max="180" step="any"></div>
+                    </div>
+                    <div class="schedule-zone">
+                      <label for="schedule-facing">Camera facing (°)</label>
+                      <div class="schedule-facing-row">
+                        <input id="schedule-facing" type="number" min="0" max="360" step="1" placeholder="90 (East)">
+                        <div class="schedule-facing-presets" role="group" aria-label="Camera compass direction">
+                          <button class="secondary" type="button" data-facing="0" title="North (0°)">N</button>
+                          <button class="secondary" type="button" data-facing="90" title="East (90°)">E</button>
+                          <button class="secondary" type="button" data-facing="180" title="South (180°)">S</button>
+                          <button class="secondary" type="button" data-facing="270" title="West (270°)">W</button>
+                        </div>
+                      </div>
+                    </div>
+                    <p class="hint">Use this device’s location when you’re near the camera. Address search uses <a href="https://photon.komoot.io/" target="_blank" rel="noopener noreferrer">Photon</a> and <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>. Weather uses rounded coordinates.</p>
+                  </div>
+                </details>
+              </div>
+
+              <div class="schedule-editor-col">
+                <section class="panel-card schedule-editor-card">
+                  <div class="schedule-zone">
+                    <label for="schedule-zone">Time zone</label>
+                    <div class="schedule-zone-row">
+                      <input id="schedule-zone" list="schedule-zones" required placeholder="America/Chicago">
+                      <button class="secondary" type="button" id="schedule-local-zone" hidden>Use my time zone</button>
+                    </div>
+                  </div>
+                  <datalist id="schedule-zones"></datalist>
+
+                  <div class="schedule-zone schedule-trigger-group">
+                    <div class="schedule-draft-head">
+                      <label for="schedule-kind" id="schedule-time-label">Add a capture</label>
+                      <button class="secondary schedule-cancel-btn" type="button" id="schedule-cancel" hidden title="Discard the current capture draft">Cancel</button>
+                    </div>
+                    <select id="schedule-kind">
+                      <option value="">Choose trigger</option>
+                      <option value="sun">Sun angle</option>
+                      <option value="fixed">Fixed time</option>
+                      <option value="sunrise">Sunrise</option>
+                      <option value="sunset">Sunset</option>
+                    </select>
+                    <input id="schedule-time" type="time" aria-label="Capture time" hidden>
+                    <div id="schedule-solar" hidden>
+                      <div class="schedule-time">
+                        <label for="schedule-offset">Offset</label>
+                        <input id="schedule-offset" type="number" min="0" max="720" value="0">
+                        <select id="schedule-offset-direction" aria-label="Minutes before or after">
+                          <option value="1">minutes after</option>
+                          <option value="-1">minutes before</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div id="schedule-sun" class="sun-picker" hidden>
+                      <div class="sun-presets" role="group" aria-label="Common sun angles">
+                        <button class="secondary" type="button" data-sun-el="-6" data-sun-dir="rising">Dawn −6°</button>
+                        <button class="secondary" type="button" data-sun-el="0" data-sun-dir="rising">Horizon 0°</button>
+                        <button class="secondary" type="button" data-sun-el="5" data-sun-dir="rising">Golden +5°</button>
+                        <button class="secondary" type="button" data-sun-el="15" data-sun-dir="rising">Low +15°</button>
+                        <button class="secondary" type="button" data-sun-el="5" data-sun-dir="setting">Dusk +5°</button>
+                        <button class="secondary" type="button" data-sun-el="-4" data-sun-dir="setting">Twilight −4°</button>
+                      </div>
+                      <div class="sun-controls">
+                        <label class="sun-slider-label" for="schedule-elevation-slider">Elevation angle<input id="schedule-elevation-slider" type="range" min="-18" max="89" step="0.5" value="5"></label>
+                        <div class="schedule-time">
+                          <label for="schedule-elevation">Degrees</label>
+                          <input id="schedule-elevation" type="number" min="-18" max="89" step="0.1" value="5">
+                          <select id="schedule-sun-direction" aria-label="Sun rising or setting">
+                            <option value="rising">Rising (east)</option>
+                            <option value="setting">Setting (west)</option>
+                          </select>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="schedule-actions">
+                    <button class="primary" type="submit" title="Apply the selected daily capture times and time zone">Save schedule</button>
+                    <button class="secondary" type="button" id="schedule-test" title="Run the scheduled capture job once with saved settings">Test now</button>
+                  </div>
+                </section>
+
+                <section class="panel-card schedule-list" aria-labelledby="schedule-list-title">
+                  <h3 id="schedule-list-title">Saved capture times</h3>
+                  <ul id="schedule-times"></ul>
+                  <p id="schedule-empty">No saved times.</p>
+                </section>
+              </div>
+            </div>
+          </fieldset>
+        </form>
+        <div id="schedule-ai-slot" class="schedule-ai-slot" data-sidedoor-only></div>
+      </section>
+    </section>
+
+    <section id="panel-photos" class="tab-panel" role="tabpanel" aria-labelledby="tab-photos" data-panel="photos" hidden>
+      <section class="library">
+        <div class="library-heading">
+          <div class="library-title">
+            <h2>Photos on the Pi</h2>
+            <span id="photos-count" class="library-count"></span>
+          </div>
+          <div id="photos-nav" class="library-nav" role="group" aria-label="Browse photos" hidden>
+            <button class="secondary" type="button" id="photos-prev" aria-label="Previous photos" title="Scroll to newer photos">Prev</button>
+            <button class="secondary" type="button" id="photos-next" aria-label="Next photos" title="Scroll to older photos">Next</button>
+          </div>
+        </div>
+        <div class="gallery-filters">
+          <label>Type <select id="photo-kind"><option value="all">All</option><option value="sunrise">Sunrise</option><option value="sunset">Sunset</option><option value="fixed">Fixed time</option><option value="manual">Manual</option></select></label>
+          <label>Saved from <input type="date" id="photo-from"></label>
+          <label>Through <input type="date" id="photo-through"></label>
+          <label>Sort by <select id="photo-sort"><option value="new">Newest first</option><option value="old">Oldest first</option></select></label>
+        </div>
+        <div id="photos" class="photos"></div>
+        <p id="photos-message" role="status"></p>
+      </section>
+      <div id="timelapse-slot" data-sidedoor-only></div>
+    </section>
+
+    <section id="panel-access" class="tab-panel" role="tabpanel" aria-labelledby="tab-access" data-panel="access" data-sidedoor-only hidden>
+      <!-- camera-administration -->
+    </section>
+  </main>
+
+  <dialog id="photo-dialog">
+    <div class="modal">
+      <div class="modal-bar">
+        <span id="modal-name"></span>
+        <div>
+          <button id="modal-zoom" disabled>100%</button>
+          <button id="modal-download">Download</button>
+          <button id="modal-delete">Delete</button>
+          <button id="modal-close" aria-label="Close">✕</button>
+        </div>
+      </div>
+      <div class="modal-image">
+        <img id="modal-photo" alt="">
+        <div id="photo-loading">
+          <strong id="load-percent"></strong>
+          <progress id="load-progress" max="100" aria-label="Original photo download"></progress>
+          <small id="load-bytes"></small>
+        </div>
+        <p id="modal-status" role="status" hidden></p>
+      </div>
+    </div>
+  </dialog>
+</body>
+</html>
