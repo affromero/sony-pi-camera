@@ -44,6 +44,7 @@ _READ_CHUNK_BYTES = 64 * 1024
 _RETRY_SLEEP_SECONDS = 2.0
 _MIN_PORT = 1
 _MAX_PORT = 65535
+_DEFAULT_CAMERA_PORT = 8765
 
 _ADVICE_ADAPTER = TypeAdapter(AdviceInputPayload)
 _CAPTURE_REQ_ADAPTER = TypeAdapter(CaptureRequestPayload)
@@ -72,7 +73,7 @@ class _UnixHTTPConnection(HTTPConnection):
     """``HTTPConnection`` subclass communicating over a local Unix socket."""
 
     def __init__(self, socket_path: Path, timeout: float) -> None:
-        super().__init__("127.0.0.1", timeout=timeout)
+        super().__init__("127.0.0.1", _DEFAULT_CAMERA_PORT, timeout=timeout)
         self._socket_path = socket_path
 
     def connect(self) -> None:

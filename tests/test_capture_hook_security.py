@@ -200,13 +200,16 @@ class _UnixHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def do_GET(self) -> None:
-        """Serve ``/api/preview`` after checking ``X-Camera-Token``."""
+        """Serve ``/api/preview`` after checking Host and token."""
         server = self.server
         if not isinstance(server, _UnixHTTPServer):
             self.send_response(HTTPStatus.INTERNAL_SERVER_ERROR)
             self.end_headers()
             return
-        if self.headers.get("X-Camera-Token") != server.token:
+        if (
+            self.headers.get("Host") != "127.0.0.1:8765"
+            or self.headers.get("X-Camera-Token") != server.token
+        ):
             self.send_response(HTTPStatus.FORBIDDEN)
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -219,12 +222,21 @@ class _UnixHandler(BaseHTTPRequestHandler):
         self.wfile.write(server.jpeg)
 
     def do_POST(self) -> None:
-        """Serve ``/api/capture`` over the Unix socket."""
+        """Serve ``/api/capture`` after checking Host, Origin, and token."""
         length = int(self.headers.get("Content-Length", "0"))
         _ = self.rfile.read(length)
         server = self.server
         if not isinstance(server, _UnixHTTPServer):
             self.send_response(HTTPStatus.INTERNAL_SERVER_ERROR)
+            self.end_headers()
+            return
+        if (
+            self.headers.get("Host") != "127.0.0.1:8765"
+            or self.headers.get("Origin") != "http://127.0.0.1:8765"
+            or self.headers.get("X-Camera-Token") != server.token
+        ):
+            self.send_response(HTTPStatus.FORBIDDEN)
+            self.send_header("Content-Length", "0")
             self.end_headers()
             return
         server.capture_count += 1
