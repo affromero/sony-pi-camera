@@ -39,6 +39,7 @@ root = Path(sys.argv[1]).resolve()
 # represents it in README.md's `## Architecture` diagram.
 COMPONENT_MAP: dict[str, str] = {
     "camera/camera.py": "Camera",
+    "camera/settings.py": "Camera",
     "camera/sony-pi-camera@.service": "Camera",
     "camera/rust_preview.py": "Worker",
     "camera/rust-preview/Cargo.toml": "Worker",
