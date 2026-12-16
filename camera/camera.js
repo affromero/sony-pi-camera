@@ -1077,8 +1077,6 @@ function syncScheduleTrigger() {
   }
   if (solarKind && !$('schedule-latitude').value)
     document.querySelector('.schedule-location').open = true;
-  $('schedule-solar-preview').textContent = '';
-  $('schedule-sun-preview').textContent = '';
   syncScheduleCancel();
   if (solarKind) requestAnimationFrame(syncSunPicker);
 }
@@ -1318,24 +1316,6 @@ $('schedule-kind').onchange = () => {
     viewer.scrollIntoView({behavior: 'smooth', block: 'start'});
   }
 };
-async function previewSolarRule(outputId, buttonId) {
-  const output = $(outputId);
-  const button = $(buttonId);
-  button.disabled = true;
-  try {
-    const timezone = $('schedule-zone').value.trim();
-    const draft = schedulePayload([draftRule()], false, timezone, solarLocation(), cameraFacing());
-    const response = await post('/api/schedule/preview', draft);
-    const { solarNext, solarPosition } = await response.json();
-    output.textContent = scheduledDate(solarNext[0], timezone, solarPosition?.[0]);
-  } catch (error) {
-    output.textContent = error.message;
-  } finally {
-    button.disabled = false;
-  }
-}
-$('schedule-preview').onclick = () => previewSolarRule('schedule-solar-preview', 'schedule-preview');
-$('schedule-sun-preview-btn').onclick = () => previewSolarRule('schedule-sun-preview', 'schedule-sun-preview-btn');
 $('schedule-elevation-slider').oninput = () => {
   sunPicker?.stopAnimation();
   $('schedule-elevation').value = $('schedule-elevation-slider').value;
@@ -1401,8 +1381,6 @@ $('schedule-cancel').onclick = () => {
 };
 function scheduleEdited() {
   scheduleDirty = true;
-  $('schedule-solar-preview').textContent = '';
-  $('schedule-sun-preview').textContent = '';
   $('schedule-status').textContent = 'Unsaved changes';
   syncScheduleCancel();
 }

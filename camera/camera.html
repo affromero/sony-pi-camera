@@ -86,8 +86,6 @@
 <div id="schedule-solar" hidden>
 <div class="schedule-time"><label for="schedule-offset">Offset</label><input id="schedule-offset" type="number" min="0" max="720" value="0">
 <select id="schedule-offset-direction" aria-label="Minutes before or after"><option value="1">minutes after</option><option value="-1">minutes before</option></select></div>
-<button class="secondary" type="button" id="schedule-preview">Preview next time</button>
-<p id="schedule-solar-preview" role="status"></p>
 </div>
 <div id="schedule-sun" class="sun-picker" hidden>
 <div class="sun-presets" role="group" aria-label="Common sun angles">
@@ -101,8 +99,6 @@
 <label class="sun-slider-label" for="schedule-elevation-slider">Elevation angle<input id="schedule-elevation-slider" type="range" min="-18" max="89" step="0.5" value="5"></label>
 <div class="schedule-time"><label for="schedule-elevation">Degrees</label><input id="schedule-elevation" type="number" min="-18" max="89" step="0.1" value="5">
 <select id="schedule-sun-direction" aria-label="Sun rising or setting"><option value="rising">Rising (east)</option><option value="setting">Setting (west)</option></select></div></div>
-<button class="secondary" type="button" id="schedule-sun-preview-btn">Preview next time</button>
-<p id="schedule-sun-preview" role="status"></p>
 </div></div>
 <div class="schedule-actions">
 <button class="secondary" type="submit" title="Apply the selected daily capture times and time zone">Save schedule</button>
