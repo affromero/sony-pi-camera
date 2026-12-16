@@ -1,10 +1,13 @@
 """Companion-host Python capture hook package for Sony Pi Camera."""
 
 from camera.capture_hook.client import (
+    AmbiguousCaptureError,
     CameraApiError,
     CameraClient,
+    UpstreamEndpoint,
     load_camera_token,
     parse_loopback_upstream,
+    validate_camera_token,
 )
 from camera.capture_hook.loader import (
     CaptureGateProtocol,
@@ -37,6 +40,7 @@ __all__ = [
     "AdviceStatus",
     "AdviceSuggestion",
     "AiAdvice",
+    "AmbiguousCaptureError",
     "CameraApiError",
     "CameraClient",
     "CameraSetting",
@@ -53,9 +57,11 @@ __all__ = [
     "LoadedGate",
     "OnErrorPolicy",
     "PreviewSnapshot",
+    "UpstreamEndpoint",
     "load_camera_token",
     "load_gate",
     "load_hook_config",
     "normalize_decision",
     "parse_loopback_upstream",
+    "validate_camera_token",
 ]

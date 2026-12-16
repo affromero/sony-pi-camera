@@ -6,13 +6,14 @@ import signal
 import sys
 import threading
 from collections.abc import Sequence
+from contextlib import redirect_stdout
 from pathlib import Path
 from types import FrameType
 
 from pydantic import TypeAdapter
 
 from camera.capture_hook.loader import CaptureHookError, load_hook_config
-from camera.capture_hook.models import CaptureResult
+from camera.capture_hook.models import CaptureDecision, CaptureResult
 from camera.capture_hook.runner import HookRunner
 
 _RESULT_ADAPTER = TypeAdapter(CaptureResult)
@@ -110,24 +111,47 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         config = load_hook_config(args.config)
-        with HookRunner(config) as runner:
-            if args.command == "watch":
-                stop_event = threading.Event()
-                _install_signal_handlers(stop_event)
+        if args.command == "test" and args.live and not config.include_preview:
+            sys.stderr.write(
+                "Error: --live requires include_preview=true in "
+                "capture-hook.json\n"
+            )
+            return _EXIT_ERROR
+
+        if args.command in {"once", "watch"} and not config.enabled:
+            if args.command == "once":
+                _write_result(
+                    CaptureResult(
+                        captured=False,
+                        decision=CaptureDecision(
+                            capture=False,
+                            reason="hook disabled",
+                        ),
+                    )
+                )
+            return _EXIT_OK
+
+        if args.command == "watch":
+            stop_event = threading.Event()
+            _install_signal_handlers(stop_event)
+            with HookRunner(config) as runner:
                 runner.watch(stop_event=stop_event)
-                return _EXIT_OK
+            return _EXIT_OK
+
+        with (
+            redirect_stdout(sys.stderr),
+            HookRunner(config) as runner,
+        ):
             if args.command == "once":
                 result = runner.evaluate_once()
-                _write_result(result)
-                return _EXIT_OK
-            if args.command == "test":
+            else:
                 result = runner.evaluate_once(
                     dry_run=True,
                     image_path=args.image if not args.live else None,
                 )
-                _write_result(result)
-                return _EXIT_OK
+        _write_result(result)
     except CaptureHookError as exc:
         sys.stderr.write(f"Error: {exc}\n")
         return _EXIT_ERROR
-    return _EXIT_ERROR
+    else:
+        return _EXIT_OK

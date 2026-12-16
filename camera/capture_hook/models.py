@@ -6,21 +6,25 @@ from typing import Literal, Self
 
 from pydantic import ConfigDict, Field, field_validator, model_validator
 from pydantic.dataclasses import dataclass
+from pydantic_core import PydanticCustomError
 
 FROZEN_CONFIG = ConfigDict(
     frozen=True,
     extra="forbid",
     populate_by_name=True,
+    allow_inf_nan=False,
 )
 STRICT_FROZEN_CONFIG = ConfigDict(
     frozen=True,
     extra="forbid",
     strict=True,
+    allow_inf_nan=False,
 )
 API_PAYLOAD_CONFIG = ConfigDict(
     frozen=True,
     extra="ignore",
     populate_by_name=True,
+    allow_inf_nan=False,
 )
 
 SettingName = Literal[
@@ -28,6 +32,7 @@ SettingName = Literal[
     "shutterspeed",
     "f-number",
     "exposurecompensation",
+    "exposuremetermode",
     "whitebalance",
 ]
 OnErrorPolicy = Literal["skip", "capture"]
@@ -38,7 +43,7 @@ AdviceStatus = Literal["not_run", "disabled", "ok", "unavailable"]
 class CameraSetting:
     """Single camera setting reported by the Pi camera service."""
 
-    current: str
+    current: str | None = None
     readonly: bool = True
     choices: tuple[str, ...] = ()
 
@@ -52,7 +57,9 @@ class CameraSettings:
     shutterspeed: CameraSetting | None = None
     f_number: CameraSetting | None = Field(default=None, alias="f-number")
     exposurecompensation: CameraSetting | None = None
+    exposuremetermode: CameraSetting | None = None
     whitebalance: CameraSetting | None = None
+    colortemperature: CameraSetting | None = None
 
 
 @dataclass(config=FROZEN_CONFIG)
@@ -79,7 +86,7 @@ class AdviceInputPayload:
 
     jpeg: str
     settings: CameraSettings
-    magnification: float
+    magnification: float = Field(gt=0.0)
 
 
 @dataclass(config=API_PAYLOAD_CONFIG)
@@ -107,7 +114,8 @@ class PreviewSnapshot:
 
     preview_bytes: bytes
     captured_at: datetime
-    magnification: float | None = None
+    captured_monotonic: float
+    magnification: float | None = Field(default=None, gt=0.0)
     settings: CameraSettings | None = None
 
 
@@ -122,7 +130,7 @@ class CaptureContext:
     preview_path: Path | None = None
     preview_captured_at: datetime | None = None
     settings: CameraSettings | None = None
-    magnification: float | None = None
+    magnification: float | None = Field(default=None, gt=0.0)
     advice: AiAdvice | None = None
     advice_status: AdviceStatus = "not_run"
     last_capture_at: datetime | None = None
@@ -164,12 +172,29 @@ class HookConfig:
     include_settings: bool = False
     write_preview_file: bool = False
     scheduled_capture: bool = False
-    poll_interval_seconds: float = Field(default=2.0, gt=0.0, le=3600.0)
+    poll_interval_seconds: float = Field(default=2.0, ge=0.2, le=3600.0)
     cooldown_seconds: float = Field(default=10.0, ge=0.0, le=86400.0)
-    max_preview_age_seconds: float = Field(default=15.0, gt=0.0, le=300.0)
-    preview_timeout_seconds: float = Field(default=20.0, gt=0.0, le=60.0)
-    capture_timeout_seconds: float = Field(default=240.0, gt=0.0, le=300.0)
+    max_preview_age_seconds: float = Field(default=15.0, ge=0.5, le=300.0)
+    preview_timeout_seconds: float = Field(default=20.0, ge=1.0, le=60.0)
+    capture_timeout_seconds: float = Field(default=240.0, ge=1.0, le=300.0)
     on_error: OnErrorPolicy = "skip"
+
+    @field_validator(
+        "poll_interval_seconds",
+        "cooldown_seconds",
+        "max_preview_age_seconds",
+        "preview_timeout_seconds",
+        "capture_timeout_seconds",
+        mode="before",
+    )
+    @classmethod
+    def _reject_bool_numbers(cls, value: object) -> object:
+        """Reject boolean values before float validation."""
+        if isinstance(value, bool):
+            err_type = "bool_not_allowed"
+            err_msg = "Numeric duration fields must not be booleans"
+            raise PydanticCustomError(err_type, err_msg)
+        return value
 
     @field_validator("symbol")
     @classmethod

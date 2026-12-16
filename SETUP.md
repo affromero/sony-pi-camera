@@ -111,7 +111,7 @@ class CaptureGate:
         pass
 ```
 
-Create a `0600` config file (`capture-hook.json`) pointing to your script, optional typed `gate_config_file`, and local `camera-token` copy. Keep the upstream on `http://127.0.0.1:8765` (the runner refuses non-loopback plain HTTP):
+Create a `0600` config file (`capture-hook.json`) pointing to your script, optional typed `gate_config_file`, and `0600` local `camera-token` copy. Keep the upstream on `http://127.0.0.1:8765` (for single-user machines) or forward a private Unix socket (`ssh -N -L ~/.config/sony-pi-camera/camera.sock:127.0.0.1:8765 user@hostname.local` and `"upstream": "unix://~/.config/sony-pi-camera/camera.sock"`):
 
 ```json
 {

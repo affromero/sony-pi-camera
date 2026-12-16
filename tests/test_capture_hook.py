@@ -3,8 +3,8 @@
 import base64
 import io
 import json
-import os
 import stat
+import sys
 import tempfile
 import threading
 import unittest
@@ -47,10 +47,11 @@ def _make_jpeg_bytes(color: tuple[int, int, int] = (120, 180, 90)) -> bytes:
     return buf.getvalue()
 
 
-class _FakeCameraState:
+class FakeCameraState:
     """Shared mutable state for the loopback HTTP fake camera server."""
 
     def __init__(self, token: str, preview_jpeg: bytes) -> None:
+        """Initialize fake server state with token and preview JPEG bytes."""
         self.token = token
         self.preview_jpeg = preview_jpeg
         self.preview_requests = 0
@@ -62,6 +63,9 @@ class _FakeCameraState:
         self.captured_files: tuple[str, ...] = (
             "20261215-200000-abc12345.jpg",
         )
+        self.drop_capture_connection = False
+        self.capture_ok = True
+        self.truncate_preview = False
 
 
 class _FakeHTTPServer(ThreadingHTTPServer):
@@ -70,7 +74,7 @@ class _FakeHTTPServer(ThreadingHTTPServer):
     def __init__(
         self,
         address: tuple[str, int],
-        state: _FakeCameraState,
+        state: FakeCameraState,
     ) -> None:
         super().__init__(address, _FakeCameraHandler)
         self.camera_state = state
@@ -82,7 +86,7 @@ class _FakeCameraHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     @property
-    def _state(self) -> _FakeCameraState:
+    def _state(self) -> FakeCameraState:
         return cast(_FakeHTTPServer, self.server).camera_state
 
     def _send_json(self, status: int, payload: object) -> None:
@@ -101,6 +105,13 @@ class _FakeCameraHandler(BaseHTTPRequestHandler):
         data = self._state.preview_jpeg
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", "image/jpeg")
+        if self._state.truncate_preview:
+            self.send_header("Content-Length", str(len(data) + 50))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(data[:10])
+            self.close_connection = True
+            return
         self.send_header("Content-Length", str(len(data)))
         self.send_header("X-Magnification", "2.5")
         self.end_headers()
@@ -159,18 +170,28 @@ class _FakeCameraHandler(BaseHTTPRequestHandler):
             status, error = self._state.capture_transient_errors.pop(0)
             self._send_json(status, {"error": error})
             return
+        if self._state.drop_capture_connection:
+            self._state.capture_requests += 1
+            self.close_connection = True
+            return
         if self.path == "/api/capture":
             self._state.capture_requests += 1
             self._send_json(
                 HTTPStatus.OK,
-                {"ok": True, "files": list(self._state.captured_files)},
+                {
+                    "ok": self._state.capture_ok,
+                    "files": list(self._state.captured_files),
+                },
             )
             return
         if self.path == "/api/capture/scheduled":
             self._state.scheduled_capture_requests += 1
             self._send_json(
                 HTTPStatus.OK,
-                {"ok": True, "files": list(self._state.captured_files)},
+                {
+                    "ok": self._state.capture_ok,
+                    "files": list(self._state.captured_files),
+                },
             )
             return
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
@@ -184,10 +205,11 @@ class _FakeCameraHandler(BaseHTTPRequestHandler):
         _ = (code, size)
 
 
-class _FakeCameraServer:
+class FakeCameraServer:
     """Context manager running a loopback fake Sony Pi Camera HTTP server."""
 
-    def __init__(self, state: _FakeCameraState) -> None:
+    def __init__(self, state: FakeCameraState) -> None:
+        """Create a loopback HTTP server wrapper for ``state``."""
         self.state = state
         self._server: _FakeHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -282,8 +304,8 @@ class CaptureHookTest(unittest.TestCase):
                 "ctx.magnification == 2.5\n"
             ),
         )
-        state = _FakeCameraState(self.access_key, self.jpeg)
-        with _FakeCameraServer(state) as server:
+        state = FakeCameraState(self.access_key, self.jpeg)
+        with FakeCameraServer(state) as server:
             cfg = HookConfig(
                 script=script,
                 upstream=server.upstream,
@@ -309,8 +331,8 @@ class CaptureHookTest(unittest.TestCase):
                 "    )\n"
             ),
         )
-        state_skip = _FakeCameraState(self.access_key, self.jpeg)
-        with _FakeCameraServer(state_skip) as server:
+        state_skip = FakeCameraState(self.access_key, self.jpeg)
+        with FakeCameraServer(state_skip) as server:
             cfg = HookConfig(
                 script=false_script,
                 upstream=server.upstream,
@@ -330,6 +352,7 @@ class CaptureHookTest(unittest.TestCase):
         script = _write_private_file(
             self.root / "class_hook.py",
             (
+                "from __future__ import annotations\n"
                 "from pathlib import Path\n"
                 "from pydantic import ConfigDict\n"
                 "from pydantic.dataclasses import dataclass\n"
@@ -343,7 +366,7 @@ class CaptureHookTest(unittest.TestCase):
                 "\n"
                 "class CaptureGate:\n"
                 "    inits = 0\n"
-                "    def __init__(self, config: GateCfg) -> None:\n"
+                "    def __init__(self, *, config: GateCfg) -> None:\n"
                 "        CaptureGate.inits += 1\n"
                 "        self.config = config\n"
                 "        self.calls = 0\n"
@@ -367,18 +390,23 @@ class CaptureHookTest(unittest.TestCase):
             self.root / "bird-gate.json",
             json.dumps({"trigger_on_call": 2, "close_marker": str(marker)}),
         )
-        state = _FakeCameraState(self.access_key, self.jpeg)
-        with _FakeCameraServer(state) as server:
+        state = FakeCameraState(self.access_key, self.jpeg)
+        with FakeCameraServer(state) as server:
             cfg = HookConfig(
                 script=script,
                 gate_config_file=gate_cfg_path,
                 upstream=server.upstream,
                 token_file=self.token_file,
-                poll_interval_seconds=0.01,
+                poll_interval_seconds=0.2,
                 cooldown_seconds=0.0,
             )
+            before_modules = set(sys.modules)
             with HookRunner(cfg) as runner:
                 runner.watch(max_ticks=2)
+            self.assertEqual(
+                set(sys.modules) - before_modules,
+                set(),
+            )
 
         self.assertEqual(state.preview_requests, 2)
         self.assertEqual(state.capture_requests, 1)
@@ -442,7 +470,7 @@ class CaptureHookTest(unittest.TestCase):
                 "    )\n"
             ),
         )
-        state = _FakeCameraState(self.access_key, self.jpeg)
+        state = FakeCameraState(self.access_key, self.jpeg)
         state.preview_transient_errors = [
             (HTTPStatus.CONFLICT, "Camera busy"),
             (HTTPStatus.SERVICE_UNAVAILABLE, USB_OPEN_TIMEOUT),
@@ -450,7 +478,7 @@ class CaptureHookTest(unittest.TestCase):
         state.capture_transient_errors = [
             (HTTPStatus.CONFLICT, "Camera busy"),
         ]
-        with _FakeCameraServer(state) as server:
+        with FakeCameraServer(state) as server:
             cfg = HookConfig(
                 script=script,
                 upstream=server.upstream,
@@ -481,8 +509,8 @@ class CaptureHookTest(unittest.TestCase):
                 "    raise ValueError('detector crashed')\n"
             ),
         )
-        state = _FakeCameraState(self.access_key, self.jpeg)
-        with _FakeCameraServer(state) as server:
+        state = FakeCameraState(self.access_key, self.jpeg)
+        with FakeCameraServer(state) as server:
             skip_cfg = HookConfig(
                 script=script,
                 upstream=server.upstream,
@@ -535,6 +563,7 @@ class CaptureHookTest(unittest.TestCase):
                 "from camera.capture_hook import (\n"
                 "    CaptureContext, CaptureDecision)\n"
                 "def should_capture(ctx: CaptureContext) -> CaptureDecision:\n"
+                "    print('noisy debug line that must not corrupt json')\n"
                 "    assert ctx.state_dir is not None\n"
                 "    (ctx.state_dir / 'seen.txt').write_text('1')\n"
                 "    return CaptureDecision(capture=True, reason='ok')\n"
@@ -594,9 +623,9 @@ class CaptureHookTest(unittest.TestCase):
 
     def test_camera_client_validates_jpeg_magic_bytes(self) -> None:
         """Non-JPEG preview payloads fail loudly as CameraApiError."""
-        state = _FakeCameraState(self.access_key, b"not-a-jpeg")
+        state = FakeCameraState(self.access_key, b"not-a-jpeg")
         with (
-            _FakeCameraServer(state) as server,
+            FakeCameraServer(state) as server,
             CameraClient(server.upstream, self.access_key) as client,
             self.assertRaises(CameraApiError),
         ):
@@ -604,5 +633,4 @@ class CaptureHookTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    _ = os.environ
     unittest.main()
