@@ -1,8 +1,9 @@
 .timelapse {
   min-width: 0;
-  border-radius: 1rem;
+  border-radius: 12px;
+  border: 1px solid var(--line-subtle, transparent);
   background: var(--paper, #fff);
-  padding: clamp(1rem, 3vw, 1.5rem);
+  padding: clamp(1rem, 3vw, 1.25rem);
 }
 
 main .timelapse {
@@ -47,7 +48,7 @@ main .timelapse {
   gap: .25rem;
   padding: .25rem;
   border-radius: .75rem;
-  background: #ececf0;
+  background: var(--surface-subtle, #ececf0);
 }
 
 .timelapse-tab {
@@ -67,12 +68,12 @@ main .timelapse {
 }
 
 .timelapse-tab:hover {
-  background: #e1e1e8;
+  background: var(--surface-hover, #e1e1e8);
   color: var(--ink, #1d1d1f);
 }
 
 .timelapse-tab[aria-pressed="true"] {
-  background: #fff;
+  background: var(--paper, #fff);
   color: var(--ink, #1d1d1f);
   box-shadow: 0 1px 2px #1d1d1f1a;
 }
@@ -169,11 +170,11 @@ main .timelapse {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 2.5rem;
+  min-height: 2.35rem;
   padding: .4rem .8rem;
   border: 1px solid var(--line, #dcdce1);
-  border-radius: .65rem;
-  background: #fff;
+  border-radius: .5rem;
+  background: var(--surface-subtle, #fff);
   color: var(--ink, #1d1d1f);
   font: inherit;
   font-size: .875rem;
@@ -184,33 +185,33 @@ main .timelapse {
 
 .timelapse-bar button:hover,
 .timelapse-download:hover {
-  background: #efeff3;
+  background: var(--surface-hover, #efeff3);
 }
 
 .timelapse-bar button.timelapse-play {
   background: var(--accent, #0062cc);
   border-color: var(--accent, #0062cc);
-  color: #fff;
+  color: var(--accent-ink, #fff);
   min-width: 5.5rem;
 }
 
 .timelapse-bar button.timelapse-play:hover {
-  background: #004fa8;
+  background: var(--accent-hover, #004fa8);
 }
 
 .timelapse-bar button[aria-pressed="true"] {
-  background: #1d1d1f;
-  border-color: #1d1d1f;
-  color: #fff;
+  background: var(--ink, #1d1d1f);
+  border-color: var(--ink, #1d1d1f);
+  color: var(--paper, #fff);
 }
 
 .timelapse-bar select {
   width: auto;
-  min-height: 2.5rem;
+  min-height: 2.35rem;
   padding: .35rem .65rem;
   border: 1px solid var(--line, #dcdce1);
-  border-radius: .65rem;
-  background: #fff;
+  border-radius: .5rem;
+  background: var(--input-bg, #fff);
   color: var(--ink, #1d1d1f);
   font: inherit;
   font-size: .875rem;

@@ -14,9 +14,16 @@ for (const [id, hint] of Object.entries({
   'modal-close': 'Return to the photo gallery',
 })) $(id).title = hint;
 const sidedoor = document.body.hasAttribute('data-sidedoor');
-let token = sidedoor ? '' : location.hash.slice(1) || sessionStorage.getItem('camera-token');
+const tabNames = sidedoor ? ['live', 'schedule', 'photos', 'access'] : ['live', 'schedule', 'photos'];
+const rawHash = location.hash.slice(1).toLowerCase();
+const hashIsTab = ['live', 'schedule', 'photos', 'access'].includes(rawHash);
+let token = sidedoor ? '' : (!hashIsTab && location.hash.slice(1)) || sessionStorage.getItem('camera-token');
 const connected = () => sidedoor || Boolean(token);
-if (!sidedoor && location.hash) { sessionStorage.setItem('camera-token', token); history.replaceState(null, '', '/'); }
+if (!sidedoor && location.hash && !hashIsTab) {
+  sessionStorage.setItem('camera-token', token);
+  history.replaceState(null, '', location.pathname + location.search);
+}
+let activeTab = tabNames.includes(rawHash) ? rawHash : 'live';
 const frameInterval = sidedoor ? 100 : 50;
 let operation = '';
 let externalBusy = false;
@@ -189,9 +196,9 @@ async function api(path, options = {}) {
 async function post(path, value, signal) { return api(path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(value), signal}); }
 function schedulePreview(delay = previewDelay) {
   clearTimeout(previewTimer);
-  if (!connected() || document.hidden || previewAsleep || operation || pendingPreview) return;
+  if (!connected() || document.hidden || activeTab !== 'live' || previewAsleep || operation || pendingPreview) return;
   previewTimer = setTimeout(async () => {
-    if (document.hidden || previewAsleep || operation) return;
+    if (document.hidden || activeTab !== 'live' || previewAsleep || operation) return;
     pendingPreview = readPreview(false);
     try {
       await pendingPreview;
@@ -206,13 +213,13 @@ async function refreshAfterFramingChange() {
   updateShutter();
   surface.disabled = true;
   $('mag-select').disabled = $('mag-exit').disabled = true;
-  if (!document.hidden && !previewAsleep) await readPreview(true);
+  if (!document.hidden && activeTab === 'live' && !previewAsleep) await readPreview(true);
 }
 async function readPreview(afterOperation) {
   let url;
   const request = new AbortController();
   previewRequest = request;
-  const stale = () => request.signal.aborted || document.hidden || previewAsleep || (operation && !afterOperation);
+  const stale = () => request.signal.aborted || document.hidden || activeTab !== 'live' || previewAsleep || (operation && !afterOperation);
   try {
     const response = await api('/api/preview', {signal:request.signal});
     const blob = await response.blob();
@@ -789,10 +796,14 @@ $('capture').onclick = async () => {
   });
 };
 for (const id of ['photo-kind','photo-from','photo-through','photo-sort']) if ($(id)) $(id).onchange = () => renderPhotos(true);
-function syncPhotos() { if (connected() && !document.hidden) photos(); }
+function syncPhotos() { if (connected() && !document.hidden && activeTab === 'photos') photos(); }
 setInterval(syncPhotos, 5000);
 document.addEventListener('visibilitychange', syncPhotos);
-function start() { syncVisibleSettings(); syncPhotos(); }
+function start() {
+  applyTabState(activeTab, { updateHash: false });
+  if (activeTab === 'live') syncVisibleSettings();
+  else if (connected() && !selecting && !externalBusy) void settings();
+}
 function formatSignedDegrees(value) {
   return (value > 0 ? '+' : value < 0 ? '−' : '') + Math.abs(value) + '°';
 }
@@ -874,9 +885,10 @@ function scheduleRow(rule) {
       syncScheduleCancel();
       $('schedule-status').textContent = 'Replacing ' + label + ' with ' +
         solarLabel(converted) + '. Select Save schedule to apply or Cancel to discard.';
-      const stage = document.querySelector('.sun-stage');
-      const scrollTarget = stage && !$('outlook-daylight').hidden ? stage : $('schedule-time-label');
-      scrollTarget.scrollIntoView({behavior: 'smooth', block: 'start'});
+      const scrollTarget = window.innerWidth <= 960 && !$('outlook-daylight').hidden
+        ? $('sun-viewer')
+        : $('schedule-time-label');
+      scrollTarget?.scrollIntoView({behavior: 'smooth', block: 'nearest'});
       $('schedule-elevation').focus({preventScroll: true});
     };
     actions.append(convert);
@@ -900,11 +912,10 @@ function scheduleRow(rule) {
       $('schedule-sun-direction').value = sunRule.direction;
     }
     syncScheduleTrigger();
-    const viewer = $('sun-viewer');
-    const scrollTarget = viewer && !viewer.hidden && !$('outlook-daylight').hidden
-      ? viewer
+    const scrollTarget = window.innerWidth <= 960 && !$('outlook-daylight').hidden
+      ? $('sun-viewer')
       : $('schedule-time-label');
-    scrollTarget.scrollIntoView({behavior: 'smooth', block: 'start'});
+    scrollTarget?.scrollIntoView({behavior: 'smooth', block: 'nearest'});
     $('schedule-kind').focus({preventScroll: true});
   };
   const remove = document.createElement('button');
@@ -1041,7 +1052,7 @@ function savedDomeMarkers() {
 function syncSunPicker() {
   const {hasLocation, lat, lon, facing} = syncLocationSummary();
   const viewer = $('sun-viewer');
-  if ($('schedule-outlook').hidden || $('outlook-daylight').hidden || viewer?.hidden) return;
+  if (activeTab !== 'schedule' || $('schedule-outlook').hidden || $('outlook-daylight').hidden || viewer?.hidden) return;
   const picker = ensureSunPicker();
   if (!picker) return;
   const latitude = hasLocation ? lat : (savedSchedule?.location?.latitude ?? 40.0);
@@ -1072,13 +1083,13 @@ function syncScheduleTrigger() {
   $('schedule-sun').hidden = kind !== 'sun';
   const viewer = $('sun-viewer');
   if (viewer) {
-    viewer.hidden = !solarKind;
-    if (!solarKind) sunPicker?.stopAnimation();
+    viewer.hidden = $('outlook-daylight').hidden;
+    if (viewer.hidden) sunPicker?.stopAnimation();
   }
   if (solarKind && !$('schedule-latitude').value)
     document.querySelector('.schedule-location').open = true;
   syncScheduleCancel();
-  if (solarKind) requestAnimationFrame(syncSunPicker);
+  if (!$('outlook-daylight').hidden) requestAnimationFrame(syncSunPicker);
 }
 function schedulePayload(rules, enabled, timezone, location, facing) {
   const payload = {
@@ -1311,9 +1322,8 @@ function draftRule() {
 }
 $('schedule-kind').onchange = () => {
   syncScheduleTrigger();
-  const viewer = $('sun-viewer');
-  if (viewer && !viewer.hidden && !$('outlook-daylight').hidden) {
-    viewer.scrollIntoView({behavior: 'smooth', block: 'start'});
+  if (window.innerWidth <= 960 && !$('outlook-daylight').hidden && $('schedule-kind').value === 'sun') {
+    $('sun-viewer')?.scrollIntoView({behavior: 'smooth', block: 'nearest'});
   }
 };
 $('schedule-elevation-slider').oninput = () => {
@@ -1473,6 +1483,7 @@ function showOutlook(schedule, preview = false) {
   $('outlook-sunrise').textContent = sun.sunrise ? formatTime.format(sun.sunrise * 1000) : 'No sunrise';
   $('outlook-sunset').textContent = sun.sunset ? formatTime.format(sun.sunset * 1000) : 'No sunset';
   outlookSunDate = sun.date;
+  if ($('sun-viewer')) $('sun-viewer').hidden = false;
   requestAnimationFrame(syncSunPicker);
   if (preview) {
     showForecast(schedule.forecast, sun.date);
@@ -1521,7 +1532,7 @@ let scheduleDirty = false;
 async function tickSchedule() {
   clearTimeout(countdownTimer);
   const countdown = $('schedule-next');
-  if (!$('capture-schedule').open || document.hidden || nextCaptureAt === null) {
+  if (activeTab !== 'schedule' || document.hidden || nextCaptureAt === null) {
     countdown.hidden = true;
     return;
   }
@@ -1597,16 +1608,85 @@ async function loadSchedule() {
     scheduleLoading = false;
   }
 }
-$('capture-schedule').ontoggle = () => {
-  if ($('capture-schedule').open) {
-    loadSchedule();
-    if (savedSchedule && !previewingLocation) showOutlook(savedSchedule);
-    requestAnimationFrame(syncSunPicker);
-  } else {
-    sunPicker?.stopAnimation();
+const tabButtons = [...document.querySelectorAll('.console-tab[data-tab]')];
+const tabPanels = [...document.querySelectorAll('.tab-panel[data-panel]')];
+function applyTabState(name, { updateHash = true, push = false, focusTab = false } = {}) {
+  const target = tabNames.includes(name) ? name : 'live';
+  const previous = activeTab;
+  activeTab = target;
+  document.body.dataset.activeTab = target;
+  for (const button of tabButtons) {
+    const selected = button.dataset.tab === target;
+    button.setAttribute('aria-selected', String(selected));
+    button.tabIndex = selected ? 0 : -1;
+    if (selected && focusTab) button.focus();
   }
-  void tickSchedule();
-};
+  for (const panel of tabPanels) {
+    panel.hidden = panel.dataset.panel !== target;
+  }
+  if (updateHash) {
+    const nextHash = '#' + target;
+    if (location.hash !== nextHash) {
+      if (push) history.pushState(null, '', nextHash);
+      else history.replaceState(null, '', nextHash);
+    }
+  }
+  if (previous === 'live' && target !== 'live') {
+    clearTimeout(previewTimer);
+    previewRequest?.abort();
+  }
+  if (previous === 'schedule' && target !== 'schedule') {
+    sunPicker?.stopAnimation();
+    clearTimeout(countdownTimer);
+  }
+  if (target === 'live') {
+    if (connected() && !document.hidden) {
+      if (!previewAsleep) schedulePreview(0);
+      if (previous !== 'live') syncVisibleSettings();
+    }
+  } else if (target === 'schedule') {
+    if (connected()) {
+      void loadSchedule();
+      if (savedSchedule && !previewingLocation) showOutlook(savedSchedule);
+      requestAnimationFrame(() => {
+        syncSunPicker();
+        locationMap?.resize();
+      });
+    }
+    void tickSchedule();
+  } else if (target === 'photos') {
+    if (connected()) {
+      void photos();
+      requestAnimationFrame(updateCarouselNav);
+    }
+  }
+  window.dispatchEvent(new CustomEvent('camera:tab', { detail: { tab: target, previous } }));
+}
+for (const button of tabButtons) {
+  button.onclick = () => applyTabState(button.dataset.tab, { updateHash: true, push: true });
+  button.onkeydown = (event) => {
+    const index = tabNames.indexOf(button.dataset.tab);
+    if (index === -1) return;
+    let next = -1;
+    if (event.key === 'ArrowRight') next = (index + 1) % tabNames.length;
+    else if (event.key === 'ArrowLeft') next = (index - 1 + tabNames.length) % tabNames.length;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = tabNames.length - 1;
+    if (next === -1) return;
+    event.preventDefault();
+    applyTabState(tabNames[next], { updateHash: true, push: true, focusTab: true });
+  };
+}
+function syncTabFromHash() {
+  const hashTab = location.hash.slice(1).toLowerCase();
+  if (tabNames.includes(hashTab) && hashTab !== activeTab) {
+    applyTabState(hashTab, { updateHash: false });
+  } else if (!location.hash && activeTab !== 'live') {
+    applyTabState('live', { updateHash: false });
+  }
+}
+window.addEventListener('hashchange', syncTabFromHash);
+window.addEventListener('popstate', syncTabFromHash);
 document.addEventListener('visibilitychange', tickSchedule);
 $('schedule-retry').onclick = loadSchedule;
 $('schedule-form').oninput = event => {
@@ -1670,10 +1750,6 @@ $('schedule-form').onsubmit = event => {
   }
 };
 if (sidedoor) {
-  $('admin-schedule-slot')?.replaceWith($('capture-schedule'));
-  $('admin-menu')?.addEventListener('toggle', () => {
-    if (!$('admin-menu').matches(':popover-open')) $('capture-schedule').open = false;
-  });
   $('controls-lock').onclick = async () => {
     try {
       const response = await fetch('/access/logout', {method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
@@ -1686,6 +1762,7 @@ if (sidedoor) {
 }
 if (connected()) start();
 else {
+  applyTabState(activeTab, { updateHash: false });
   $('login').hidden = false;
   $('login-form').onsubmit = async event => {
     event.preventDefault(); token = $('access-key').value;
@@ -1694,7 +1771,7 @@ else {
   };
 }
 function syncVisibleSettings() {
-  if (document.hidden) {
+  if (document.hidden || activeTab !== 'live') {
     clearTimeout(previewTimer);
     return;
   }
