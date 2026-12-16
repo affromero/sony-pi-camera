@@ -340,7 +340,7 @@ def gallery_details(root):
                 continue
             if stat.S_ISREG(info.st_mode):
                 badge = re.fullmatch(
-                    r"\d{8}-\d{6}-[0-9a-f]{8}-(scheduled|sunrise|sunset|fixed)(?:-framed)?\.[A-Za-z0-9]+",
+                    r"\d{8}-\d{6}-[0-9a-f]{8}-(scheduled|sunrise|sunset|sun|fixed)(?:-framed)?\.[A-Za-z0-9]+",
                     name,
                 )
                 entries.append(
@@ -473,7 +473,7 @@ def capture_badge(trigger_micros: object) -> str:
             kind = schedule_request(
                 {"triggerMicros": trigger_micros}, timeout=3
             ).get("kind")
-            if kind in ("sunrise", "sunset", "fixed"):
+            if kind in ("sunrise", "sunset", "sun", "fixed"):
                 return kind
         except (OSError, RuntimeError, ValueError) as exc:
             print(f"Capture rule unavailable: {exc}", flush=True)
@@ -492,7 +492,7 @@ def schedule_request(message: dict, *, timeout: int = 120) -> dict:
             ) from exc
         client.sendall(json.dumps(message).encode() + b"\n")
         with client.makefile("rb") as stream:
-            response = json.loads(stream.readline(8192))
+            response = json.loads(stream.readline(16384))
     if "error" in response:
         raise RuntimeError(response["error"])
     return response
@@ -737,7 +737,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlsplit(self.path).path
-        if path in ("/", "/camera.js", "/camera.css"):
+        if path in ("/", "/camera.js", "/camera.css", "/sun-picker.js"):
             if (
                 self.headers.get("Host", "")
                 not in self.camera_server.allowed_hosts

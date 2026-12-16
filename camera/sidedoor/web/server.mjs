@@ -55,6 +55,7 @@ const controlAssets = new Map([
   ['/controls', ['camera.html', 'text/html; charset=utf-8']],
   ['/camera.js', ['camera.js', 'text/javascript; charset=utf-8']],
   ['/camera.css', ['camera.css', 'text/css; charset=utf-8']],
+  ['/sun-picker.js', ['sun-picker.js', 'text/javascript; charset=utf-8']],
 ]);
 const adminAssets = new Map([
   ['/admin.js', ['admin.js', 'text/javascript; charset=utf-8']],
@@ -343,11 +344,11 @@ export async function createViewer({
     const accessAction = path.startsWith('/access/') ? path.slice(8) : null;
     const photoRoute = request.method === 'GET' && /^\/(thumbnail|photo|download)\/([^/?]+)$/.exec(path);
     const timelapseMedia = (request.method === 'GET' || request.method === 'HEAD') &&
-      /^\/timelapse\/(sunrise|sunset|all)(?:\?v=[0-9a-f]{1,16})?$/.exec(path);
+      /^\/timelapse\/(sunrise|sunset|sun|all)(?:\?v=[0-9a-f]{1,16})?$/.exec(path);
     const timelapsePoster = request.method === 'GET' &&
-      /^\/timelapse\/(sunrise|sunset|all)\/poster(?:\?v=[0-9a-f]{1,16})?$/.exec(path);
+      /^\/timelapse\/(sunrise|sunset|sun|all)\/poster(?:\?v=[0-9a-f]{1,16})?$/.exec(path);
     const timelapseDownload = request.method === 'GET' &&
-      /^\/timelapse\/(sunrise|sunset|all)\/download(?:\?fps=(0\.5|1|3|5|10))?$/.exec(path);
+      /^\/timelapse\/(sunrise|sunset|sun|all)\/download(?:\?fps=(0\.5|1|3|5|10))?$/.exec(path);
     if (guest && !(request.method === 'GET' && (
       ['/', '/viewer.css', '/viewer.js', '/timelapse.css', '/timelapse.js', '/photo-filter.js', '/request.js',
         '/session', '/photos', '/stream', '/timelapse'].includes(path) ||

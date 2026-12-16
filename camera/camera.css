@@ -32,7 +32,8 @@ dialog{border:0;padding:0;border-radius:14px;width:min(1100px,calc(100vw - 32px)
 .schedule-list{border-top:1px solid #e4e4e8;padding-top:.8rem;margin-top:.25rem}
 .schedule-list h3,.schedule-list p{margin:0;font-size:.875rem}
 #schedule-times{list-style:none;padding:0;margin:0;display:grid;gap:.35rem}
-#schedule-times li{display:grid;grid-template-columns:1fr auto auto;align-items:center;gap:.4rem;background:#f5f5f7;border-radius:.65rem;padding:.35rem .4rem .35rem .7rem}
+#schedule-times li{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.4rem .6rem;background:#f5f5f7;border-radius:.65rem;padding:.45rem .5rem .45rem .7rem}
+.schedule-row-actions{display:inline-flex;flex-wrap:wrap;align-items:center;gap:.35rem}
 #schedule-times time{font-weight:650;font-variant-numeric:tabular-nums}
 #schedule-times small{display:block;color:#616168;font-size:.78rem;margin-top:.2rem}
 #schedule-solar:not([hidden]){display:grid;gap:.5rem}
@@ -74,6 +75,7 @@ dialog{border:0;padding:0;border-radius:14px;width:min(1100px,calc(100vw - 32px)
 .capture-ribbon{position:absolute;right:-29px;bottom:13px;width:108px;padding:3px 0;transform:rotate(-45deg);background:#334155;color:#fff;font-size:10px;font-weight:700;line-height:1.2;text-align:center;white-space:nowrap;pointer-events:none}
 .capture-ribbon[data-kind="sunrise"]{background:#f9c779;color:#402509}
 .capture-ribbon[data-kind="sunset"]{background:#633458;color:#fff}
+.capture-ribbon[data-kind="sun"]{background:#0f4c81;color:#fff}
 .preview-tools{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem .65rem}
 .preview-tools .secondary{justify-self:start}
 .library-title{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 10px}
@@ -88,3 +90,30 @@ dialog{border:0;padding:0;border-radius:14px;width:min(1100px,calc(100vw - 32px)
 .photo-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 @media(max-width:600px){.photos{grid-auto-columns:min(68vw,13rem);padding:1.15rem .9rem .85rem}}
 @media(prefers-reduced-motion:reduce){.photos{scroll-behavior:auto}.photo,.photo img{transition:none}}
+.schedule-facing-row{display:flex;flex-wrap:wrap;align-items:center;gap:.45rem}
+.schedule-facing-row input{width:7.5rem}
+.schedule-facing-presets{display:inline-flex;gap:.3rem}
+.schedule-facing-presets button{min-width:2.2rem;padding:7px 9px;font-weight:600}
+.sun-picker:not([hidden]){display:grid;gap:.65rem;width:100%;max-width:34rem}
+.sun-location-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.45rem .65rem;padding:.5rem .7rem;border-radius:10px;background:#eef2f7;color:#1e293b;font-size:.82rem;font-variant-numeric:tabular-nums}
+.sun-location-bar[data-missing="true"]{background:#fef3c7;color:#78350f;border:1px solid #f59e0b}
+.sun-location-bar button{padding:5px 10px;font-size:12px;font-weight:600}
+.sun-stage{position:relative;border-radius:14px;overflow:hidden;background:#0f172a;border:1px solid #cbd5e1}
+#sun-dome{display:block;width:100%;aspect-ratio:16/10;touch-action:none;cursor:grab}
+.sun-stage-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.4rem;padding:.45rem .6rem;background:#0b1324;border-top:1px solid #23324a}
+.sun-stage-group{display:inline-flex;flex-wrap:wrap;gap:.3rem}
+.sun-chip{border:1px solid #334155;border-radius:7px;background:#162238;color:#e2e8f0;padding:5px 9px;font:inherit;font-size:12px;font-weight:600;cursor:pointer}
+.sun-chip:hover{background:#1e2f4d}
+.sun-chip[aria-pressed="true"]{background:#0284c7;border-color:#38bdf8;color:#fff}
+.sun-stage-hint{margin:0;padding:.25rem .6rem .45rem;background:#0b1324;color:#94a3b8;font-size:11px}
+.sun-readout{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.45rem .75rem;padding:.65rem .75rem;border-radius:10px;background:#f1f5f9;color:#243447;font-variant-numeric:tabular-nums}
+.sun-readout span{display:block;font-size:.74rem;color:#526071}
+.sun-readout strong{display:block;font-size:.9rem;color:#111827}
+.sun-reach{margin:0;font-size:.8rem;color:#475569;font-variant-numeric:tabular-nums}
+.sun-source{margin:0;font-size:.75rem;color:#64748b}
+.sun-presets{display:flex;flex-wrap:wrap;gap:.35rem}
+.sun-presets button{padding:6px 10px;font-size:12px}
+.sun-controls{display:grid;gap:.5rem}
+.sun-slider-label{display:grid!important;gap:.3rem;width:100%;font-size:.84rem;font-weight:600}
+.sun-slider-label input[type="range"]{width:100%;padding:0;border:0;accent-color:#0f4c81}
+.schedule #schedule-elevation{width:5.5rem}

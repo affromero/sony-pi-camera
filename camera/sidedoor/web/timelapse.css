@@ -93,6 +93,10 @@ main .timelapse {
   background: #633458;
 }
 
+.timelapse-tab[data-stream="sun"] .timelapse-dot {
+  background: #0f4c81;
+}
+
 .timelapse-stage {
   position: relative;
   margin-top: 1rem;

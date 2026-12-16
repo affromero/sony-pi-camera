@@ -10,9 +10,9 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 const TIMELAPSE_SCRIPT = fileURLToPath(new URL('../../timelapse.py', import.meta.url));
-const BADGE_RE = /^\d{8}-\d{6}-[0-9a-f]{8}-(scheduled|sunrise|sunset|fixed)(?:-framed)?\.[A-Za-z0-9]+$/;
+const BADGE_RE = /^\d{8}-\d{6}-[0-9a-f]{8}-(scheduled|sunrise|sunset|sun|fixed)(?:-framed)?\.[A-Za-z0-9]+$/;
 const RASTER_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
-const TIMELAPSE_IDS = new Set(['sunrise', 'sunset', 'all']);
+const TIMELAPSE_IDS = new Set(['sunrise', 'sunset', 'sun', 'all']);
 const EXPORT_FPS = new Map([
   ['0.5', 0.5],
   ['1', 1],

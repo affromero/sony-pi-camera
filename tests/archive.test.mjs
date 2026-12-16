@@ -67,8 +67,10 @@ test('LAN viewer runs without access.json and serves cached photos and range-see
   await mkdir(timelapseDir, { recursive: true });
 
   const photoName = '20261214-214947-57e160b9-sunset.jpg';
+  const sunPhotoName = '20261214-135012-1234abcd-sun.jpg';
   const photoPath = join(photosDir, photoName);
   await writeFile(photoPath, 'full-resolution-original');
+  await writeFile(join(photosDir, sunPhotoName), 'sun-angle-original');
   await writeFile(join(photosDir, 'unsafe.svg'), '<svg/>');
   await writeFile(join(photosDir, '.hidden.jpg'), 'secret');
   const outside = join(root, 'outside.jpg');
@@ -84,6 +86,8 @@ test('LAN viewer runs without access.json and serves cached photos and range-see
   const mp4Bytes = Buffer.from('0123456789abcdef');
   await writeFile(join(timelapseDir, 'sunset.mp4'), mp4Bytes);
   await writeFile(join(timelapseDir, 'sunset.jpg'), 'poster-jpeg');
+  await writeFile(join(timelapseDir, 'sun.mp4'), mp4Bytes);
+  await writeFile(join(timelapseDir, 'sun.jpg'), 'sun-poster-jpeg');
   await writeFile(join(timelapseDir, 'manifest.json'), JSON.stringify({
     updatedAt: 1797285000,
     streams: [{
@@ -97,6 +101,17 @@ test('LAN viewer runs without access.json and serves cached photos and range-see
       to: 1797284987,
       timestamps: [1796507356, 1797284987],
       fingerprint: 'abcdef123456',
+    }, {
+      id: 'sun',
+      label: 'Sun angle',
+      frames: 6,
+      fps: 4,
+      duration: 1.5,
+      bytes: mp4Bytes.length,
+      from: 1796507356,
+      to: 1797284987,
+      timestamps: [1796507356, 1797284987],
+      fingerprint: 'fedcba654321',
     }],
   }));
 
@@ -133,9 +148,11 @@ test('LAN viewer runs without access.json and serves cached photos and range-see
 
   const photos = await call(port, '/photos');
   assert.equal(photos.status, 200);
-  assert.equal(photos.data.length, 2);
+  assert.equal(photos.data.length, 3);
   const sunset = photos.data.find((item) => item.name === photoName);
   assert.equal(sunset.scheduled, 'sunset');
+  const sunPhoto = photos.data.find((item) => item.name === sunPhotoName);
+  assert.equal(sunPhoto.scheduled, 'sun');
   assert.equal(Math.floor(sunset.saved), Math.floor(past.getTime() / 1000));
   assert.equal(photos.data.some((item) => item.name.includes('link') || item.name.includes('hidden')), false);
 
@@ -160,9 +177,12 @@ test('LAN viewer runs without access.json and serves cached photos and range-see
 
   const manifest = await call(port, '/timelapse');
   assert.equal(manifest.status, 200);
-  assert.equal(manifest.data.streams.length, 1);
+  assert.equal(manifest.data.streams.length, 2);
   assert.equal(manifest.data.streams[0].id, 'sunset');
   assert.equal(manifest.data.streams[0].poster, true);
+  assert.equal(manifest.data.streams[1].id, 'sun');
+  assert.equal((await call(port, '/timelapse/sun?v=fedcba654321')).status, 200);
+  assert.equal((await call(port, '/timelapse/sun/poster?v=fedcba654321')).data.toString(), 'sun-poster-jpeg');
 
   const head = await call(port, '/timelapse/sunset?v=abcdef123456', { method: 'HEAD' });
   assert.equal(head.status, 200);

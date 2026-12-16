@@ -728,7 +728,7 @@ function renderPhotos(resetScroll = false) {
         const badge = document.createElement('span');
         badge.className = 'capture-ribbon';
         badge.dataset.kind = scheduled;
-        badge.textContent = {sunrise:'Sunrise', sunset:'Sunset', fixed:'Fixed time'}[scheduled] || 'Scheduled';
+        badge.textContent = {sunrise:'Sunrise', sunset:'Sunset', sun:'Sun angle', fixed:'Fixed time'}[scheduled] || 'Scheduled';
         view.append(badge);
         view.setAttribute('aria-label', `Open ${name} at full resolution. ${badge.textContent} capture.`);
       }
@@ -769,22 +769,50 @@ function syncPhotos() { if (connected() && !document.hidden) photos(); }
 setInterval(syncPhotos, 5000);
 document.addEventListener('visibilitychange', syncPhotos);
 function start() { syncVisibleSettings(); syncPhotos(); }
+function formatSignedDegrees(value) {
+  return (value > 0 ? '+' : value < 0 ? '−' : '') + Math.abs(value) + '°';
+}
+function formatSunPosition(position) {
+  if (!position) return '';
+  const compass = window.SunAnglePicker?.compassLabel(position.azimuth) ?? '';
+  return formatSignedDegrees(position.elevation) + ' el, ' + position.azimuth + '°' +
+    (compass ? ' ' + compass : '');
+}
 function solarLabel(rule) {
+  if (rule.event === 'sun') {
+    const dir = rule.direction === 'rising' ? 'rising' : 'setting';
+    return 'Sun ' + formatSignedDegrees(rule.elevation) + ' ' + dir;
+  }
   const event = rule.event === 'sunrise' ? 'Sunrise' : 'Sunset';
   if (!rule.offset) return event;
   return event + (rule.offset < 0 ? ' − ' : ' + ') + Math.abs(rule.offset) + ' min';
 }
-function scheduledDate(timestamp, timezone) {
-  return timestamp ? new Intl.DateTimeFormat(undefined, {
+function scheduledDate(timestamp, timezone, position) {
+  if (!timestamp) return 'No event in the next week';
+  const when = new Intl.DateTimeFormat(undefined, {
     timeZone: timezone, weekday: 'short', hour: 'numeric', minute: '2-digit',
-  }).format(timestamp * 1000) : 'No event in the next week';
+  }).format(timestamp * 1000);
+  const pos = formatSunPosition(position);
+  return pos ? when + ' · ' + pos : when;
 }
 function scheduleRules(schedule) {
   return [...schedule.times, ...(schedule.solar ?? [])];
 }
+function convertedSunRule(rule, index) {
+  const raw = savedSchedule.solarPosition?.[index]?.elevation;
+  const clamped = Number.isFinite(raw)
+    ? Math.round(Math.min(89, Math.max(-18, raw)) * 10) / 10
+    : 0;
+  return {
+    event: 'sun',
+    elevation: clamped === 0 ? 0 : clamped,
+    direction: rule.event === 'sunrise' ? 'rising' : 'setting',
+  };
+}
 function scheduleRow(rule) {
   const fixed = typeof rule === 'string';
   const label = fixed ? rule : solarLabel(rule);
+  const index = fixed ? -1 : savedSchedule.solar.indexOf(rule);
   const row = document.createElement('li');
   const detail = document.createElement('div');
   const name = document.createElement('strong');
@@ -792,9 +820,39 @@ function scheduleRow(rule) {
   detail.append(name);
   if (!fixed && savedSchedule.enabled) {
     const next = document.createElement('small');
-    const index = savedSchedule.solar.indexOf(rule);
-    next.textContent = scheduledDate(savedSchedule.solarNext?.[index], savedSchedule.timezone);
+    next.textContent = scheduledDate(
+      savedSchedule.solarNext?.[index],
+      savedSchedule.timezone,
+      savedSchedule.solarPosition?.[index],
+    );
     detail.append(next);
+  }
+  const actions = document.createElement('div');
+  actions.className = 'schedule-row-actions';
+  if (!fixed && (rule.event === 'sunrise' || rule.event === 'sunset')) {
+    const convert = document.createElement('button');
+    convert.type = 'button';
+    convert.className = 'secondary';
+    convert.textContent = 'Use sun angle';
+    convert.title = 'Replace this rule with a fixed sun elevation angle';
+    convert.setAttribute('aria-label', 'Convert ' + label + ' to sun angle');
+    convert.onclick = () => {
+      const converted = convertedSunRule(rule, index);
+      editingTime = rule;
+      $('schedule-time-label').textContent = 'Convert to sun angle';
+      $('schedule-kind').value = 'sun';
+      $('schedule-time').value = '';
+      $('schedule-elevation').value = converted.elevation;
+      $('schedule-elevation-slider').value = converted.elevation;
+      $('schedule-sun-direction').value = converted.direction;
+      syncScheduleTrigger();
+      scheduleDirty = true;
+      $('schedule-status').textContent = 'Replacing ' + label + ' with ' +
+        solarLabel(converted) + '. Select Save schedule to apply.';
+      $('schedule-sun').scrollIntoView({behavior: 'smooth', block: 'nearest'});
+      $('schedule-elevation').focus();
+    };
+    actions.append(convert);
   }
   const edit = document.createElement('button');
   edit.type = 'button';
@@ -806,8 +864,14 @@ function scheduleRow(rule) {
     $('schedule-time-label').textContent = 'Edit capture';
     $('schedule-kind').value = fixed ? 'fixed' : rule.event;
     $('schedule-time').value = fixed ? rule : '';
-    $('schedule-offset').value = fixed ? 0 : Math.abs(rule.offset);
-    $('schedule-offset-direction').value = !fixed && rule.offset < 0 ? '-1' : '1';
+    $('schedule-offset').value = !fixed && rule.event !== 'sun' ? Math.abs(rule.offset) : 0;
+    $('schedule-offset-direction').value = !fixed && rule.event !== 'sun' && rule.offset < 0 ? '-1' : '1';
+    if (!fixed) {
+      const sunRule = rule.event === 'sun' ? rule : convertedSunRule(rule, index);
+      $('schedule-elevation').value = sunRule.elevation;
+      $('schedule-elevation-slider').value = sunRule.elevation;
+      $('schedule-sun-direction').value = sunRule.direction;
+    }
     syncScheduleTrigger();
     $('schedule-kind').focus();
   };
@@ -822,27 +886,120 @@ function scheduleRow(rule) {
     const consequence = remaining.length ? '' : ' This turns off daily captures.';
     const discard = scheduleDirty ? ' Unsaved changes will be discarded.' : '';
     if (!confirm('Delete the ' + label + ' capture?' + consequence + discard)) return;
-    const { timezone, location } = savedSchedule;
-    void saveSchedule(schedulePayload(remaining, remaining.length > 0, timezone, location),
+    const { timezone, location, facing } = savedSchedule;
+    void saveSchedule(schedulePayload(remaining, remaining.length > 0, timezone, location, facing),
       'Deleting capture…');
   };
-  row.append(detail, edit, remove);
+  actions.append(edit, remove);
+  row.append(detail, actions);
   return row;
+}
+let sunPicker;
+function ensureSunPicker() {
+  if (sunPicker || !window.SunAnglePicker) return sunPicker;
+  sunPicker = window.SunAnglePicker.createSunPicker({
+    canvas: $('sun-dome'),
+    viewOrbit: $('sun-view-orbit'),
+    facingBtn: $('sun-view-facing'),
+    viewTop: $('sun-view-top'),
+    playDay: $('sun-play-day'),
+    playYear: $('sun-play-year'),
+    dateLabel: $('sun-date-label'),
+    timeOutput: $('sun-time-readout'),
+    elevationOutput: $('sun-elevation-readout'),
+    azimuthOutput: $('sun-azimuth-readout'),
+    relationOutput: $('sun-relation-readout'),
+    reachOutput: $('sun-reach-readout'),
+  }, {
+    onChange(elevation, direction, userDrag) {
+      $('schedule-elevation').value = elevation;
+      $('schedule-elevation-slider').value = elevation;
+      $('schedule-sun-direction').value = direction;
+      if (userDrag) scheduleEdited();
+    },
+  });
+  return sunPicker;
+}
+function formatCoordinates(latitude, longitude) {
+  const latHem = latitude >= 0 ? 'N' : 'S';
+  const lonHem = longitude >= 0 ? 'E' : 'W';
+  return Math.abs(latitude).toFixed(4) + '° ' + latHem + ', ' +
+    Math.abs(longitude).toFixed(4) + '° ' + lonHem;
+}
+function syncLocationSummary() {
+  const lat = $('schedule-latitude').valueAsNumber;
+  const lon = $('schedule-longitude').valueAsNumber;
+  const hasLocation = Number.isFinite(lat) && Number.isFinite(lon) &&
+    Math.abs(lat) <= 90 && Math.abs(lon) <= 180;
+  const facingRaw = $('schedule-facing').valueAsNumber;
+  const facing = Number.isFinite(facingRaw) && facingRaw >= 0 && facingRaw <= 360
+    ? (Math.round(facingRaw * 10) / 10 % 360) : (savedSchedule?.facing ?? 90);
+  const compass = window.SunAnglePicker?.compassLabel(facing) ?? '';
+  const facingLabel = (compass ? compass + ' ' : '') + facing + '°';
+  const summary = $('schedule-location-summary');
+  if (summary) {
+    summary.textContent = hasLocation
+      ? 'Camera location · ' + formatCoordinates(lat, lon) + ' · ' + facingLabel
+      : 'Camera location · GPS not set';
+  }
+  const bar = $('sun-location-bar');
+  const text = $('sun-location-text');
+  const button = $('sun-edit-location');
+  if (bar && text && button) {
+    bar.dataset.missing = hasLocation ? 'false' : 'true';
+    text.textContent = hasLocation
+      ? 'GPS ' + formatCoordinates(lat, lon) + ' · Facing ' + facingLabel
+      : 'GPS not set (preview uses 40.0° N, 0.0° E). Set camera coordinates to track local sun.';
+    button.textContent = hasLocation ? 'Edit GPS' : 'Set GPS';
+  }
+  return {hasLocation, lat, lon, facing};
+}
+function syncSunPicker() {
+  const {hasLocation, lat, lon, facing} = syncLocationSummary();
+  if ($('schedule-sun').hidden) return;
+  const picker = ensureSunPicker();
+  if (!picker) return;
+  const el = $('schedule-elevation').valueAsNumber;
+  const savedSunRules = (savedSchedule?.solar ?? []).filter(rule => rule.event === 'sun');
+  picker.update({
+    latitude: hasLocation ? lat : (savedSchedule?.location?.latitude ?? 40.0),
+    longitude: hasLocation ? lon : (savedSchedule?.location?.longitude ?? 0.0),
+    timezone: $('schedule-zone').value.trim() || savedSchedule?.timezone || 'UTC',
+    facing,
+    dateStr: savedSchedule?.tomorrowSun?.date,
+    elevation: Number.isFinite(el) ? el : 5,
+    direction: $('schedule-sun-direction').value === 'setting' ? 'setting' : 'rising',
+    savedSunRules,
+  });
 }
 function syncScheduleTrigger() {
   const kind = $('schedule-kind').value;
   $('schedule-time').hidden = kind !== 'fixed';
   $('schedule-solar').hidden = kind !== 'sunrise' && kind !== 'sunset';
-  if (!$('schedule-solar').hidden && !$('schedule-latitude').value)
+  $('schedule-sun').hidden = kind !== 'sun';
+  if (kind !== 'sun') sunPicker?.stopAnimation();
+  if ((kind === 'sunrise' || kind === 'sunset' || kind === 'sun') && !$('schedule-latitude').value)
     document.querySelector('.schedule-location').open = true;
   $('schedule-solar-preview').textContent = '';
+  $('schedule-sun-preview').textContent = '';
+  if (kind === 'sun') requestAnimationFrame(syncSunPicker);
 }
-function schedulePayload(rules, enabled, timezone, location) {
-  return {
+function schedulePayload(rules, enabled, timezone, location, facing) {
+  const payload = {
     enabled, timezone, location,
     times: rules.filter(rule => typeof rule === 'string'),
     solar: rules.filter(rule => typeof rule !== 'string'),
   };
+  if (facing !== undefined) payload.facing = facing;
+  return payload;
+}
+function cameraFacing() {
+  if ($('schedule-facing').value === '') return undefined;
+  const bearing = $('schedule-facing').valueAsNumber;
+  if (!Number.isFinite(bearing) || bearing < 0 || bearing > 360)
+    throw new Error('Enter a camera facing bearing from 0 to 360 degrees.');
+  const normalized = Math.round(bearing * 10) / 10 % 360;
+  return normalized === 0 ? 0 : normalized;
 }
 function solarLocation() {
   const latitude = $('schedule-latitude').valueAsNumber;
@@ -871,6 +1028,7 @@ function fillCameraLocation(latitude, longitude, centerMap = true) {
   $('schedule-location-status').textContent = 'Location selected. Save the schedule to apply it.';
   scheduleEdited();
   previewLocation();
+  syncSunPicker();
 }
 addressInput.oninput = () => {
   clearTimeout(addressDelay);
@@ -1040,31 +1198,83 @@ function draftRule() {
     return time;
   }
   if (!event) return null;
+  if (event === 'sun') {
+    const raw = $('schedule-elevation').valueAsNumber;
+    if (!Number.isFinite(raw) || raw < -18 || raw > 89)
+      throw new Error('Enter a sun elevation from -18 to 89 degrees.');
+    const elevation = Math.round(raw * 10) / 10;
+    const direction = $('schedule-sun-direction').value;
+    if (direction !== 'rising' && direction !== 'setting')
+      throw new Error('Choose rising or setting.');
+    return {event: 'sun', elevation: elevation === 0 ? 0 : elevation, direction};
+  }
   const offset = $('schedule-offset').valueAsNumber;
   if (!Number.isInteger(offset) || offset < 0 || offset > 720)
     throw new Error('Enter an offset from 0 to 720 minutes.');
   return {event, offset: offset * Number($('schedule-offset-direction').value)};
 }
 $('schedule-kind').onchange = syncScheduleTrigger;
-$('schedule-preview').onclick = async () => {
-  const output = $('schedule-solar-preview');
-  const button = $('schedule-preview');
+async function previewSolarRule(outputId, buttonId) {
+  const output = $(outputId);
+  const button = $(buttonId);
   button.disabled = true;
   try {
     const timezone = $('schedule-zone').value.trim();
-    const draft = schedulePayload([draftRule()], false, timezone, solarLocation());
+    const draft = schedulePayload([draftRule()], false, timezone, solarLocation(), cameraFacing());
     const response = await post('/api/schedule/preview', draft);
-    const { solarNext } = await response.json();
-    output.textContent = scheduledDate(solarNext[0], timezone);
+    const { solarNext, solarPosition } = await response.json();
+    output.textContent = scheduledDate(solarNext[0], timezone, solarPosition?.[0]);
   } catch (error) {
     output.textContent = error.message;
   } finally {
     button.disabled = false;
   }
+}
+$('schedule-preview').onclick = () => previewSolarRule('schedule-solar-preview', 'schedule-preview');
+$('schedule-sun-preview-btn').onclick = () => previewSolarRule('schedule-sun-preview', 'schedule-sun-preview-btn');
+$('schedule-elevation-slider').oninput = () => {
+  sunPicker?.stopAnimation();
+  $('schedule-elevation').value = $('schedule-elevation-slider').value;
+  syncSunPicker();
+};
+$('schedule-elevation').oninput = () => {
+  sunPicker?.stopAnimation();
+  const value = $('schedule-elevation').valueAsNumber;
+  if (Number.isFinite(value)) $('schedule-elevation-slider').value = Math.min(89, Math.max(-18, value));
+  syncSunPicker();
+};
+$('schedule-sun-direction').onchange = () => {
+  sunPicker?.stopAnimation();
+  scheduleEdited();
+  syncSunPicker();
+};
+for (const button of document.querySelectorAll('[data-sun-el]')) {
+  button.onclick = () => {
+    sunPicker?.stopAnimation();
+    $('schedule-elevation').value = button.dataset.sunEl;
+    $('schedule-elevation-slider').value = button.dataset.sunEl;
+    $('schedule-sun-direction').value = button.dataset.sunDir;
+    scheduleEdited();
+    syncSunPicker();
+  };
+}
+for (const button of document.querySelectorAll('[data-facing]')) {
+  button.onclick = () => {
+    $('schedule-facing').value = button.dataset.facing;
+    scheduleEdited();
+    syncSunPicker();
+  };
+}
+$('sun-edit-location').onclick = () => {
+  const details = document.querySelector('.schedule-location');
+  details.open = true;
+  details.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+  ($('schedule-latitude').value ? $('schedule-latitude') : $('schedule-address')).focus();
 };
 function scheduleEdited() {
   scheduleDirty = true;
   $('schedule-solar-preview').textContent = '';
+  $('schedule-sun-preview').textContent = '';
   $('schedule-status').textContent = 'Unsaved changes';
 }
 let outlookKey;
@@ -1245,11 +1455,16 @@ function showSchedule(schedule) {
   $('schedule-kind').value = '';
   $('schedule-offset').value = 0;
   $('schedule-offset-direction').value = '1';
+  $('schedule-elevation').value = 5;
+  $('schedule-elevation-slider').value = 5;
+  $('schedule-sun-direction').value = 'rising';
   $('schedule-latitude').value = schedule.location?.latitude ?? '';
   $('schedule-longitude').value = schedule.location?.longitude ?? '';
+  $('schedule-facing').value = schedule.facing ?? '';
   if (schedule.location) placeLocationMarker(schedule.location.latitude, schedule.location.longitude);
   else locationMarker?.remove();
   $('schedule-time-label').textContent = 'Add a capture';
+  syncLocationSummary();
   syncScheduleTrigger();
   const rules = scheduleRules(schedule);
   $('schedule-times').replaceChildren(...rules.map(scheduleRow));
@@ -1285,6 +1500,9 @@ $('capture-schedule').ontoggle = () => {
   if ($('capture-schedule').open) {
     loadSchedule();
     if (savedSchedule && !previewingLocation) showOutlook(savedSchedule);
+    if (!$('schedule-sun').hidden) requestAnimationFrame(syncSunPicker);
+  } else {
+    sunPicker?.stopAnimation();
   }
   void tickSchedule();
 };
@@ -1292,7 +1510,11 @@ document.addEventListener('visibilitychange', tickSchedule);
 $('schedule-retry').onclick = loadSchedule;
 $('schedule-form').oninput = event => {
   if (event.target !== addressInput) scheduleEdited();
-  if (['schedule-latitude', 'schedule-longitude', 'schedule-zone'].includes(event.target.id)) previewLocation();
+  if (['schedule-latitude', 'schedule-longitude', 'schedule-zone'].includes(event.target.id)) {
+    previewLocation();
+    syncSunPicker();
+  }
+  if (event.target.id === 'schedule-facing') syncSunPicker();
 };
 $('schedule-test').onclick = async () => {
   const button = $('schedule-test');
@@ -1340,7 +1562,8 @@ $('schedule-form').onsubmit = event => {
     const needsLocation = rules.some(rule => typeof rule !== 'string') ||
       $('schedule-latitude').value !== '' || $('schedule-longitude').value !== '';
     const location = needsLocation ? solarLocation() : undefined;
-    void saveSchedule(schedulePayload(rules, rules.length > 0, $('schedule-zone').value.trim(), location), 'Saving schedule…');
+    const facing = cameraFacing();
+    void saveSchedule(schedulePayload(rules, rules.length > 0, $('schedule-zone').value.trim(), location, facing), 'Saving schedule…');
   } catch (error) {
     $('schedule-status').textContent = error.message;
   }
