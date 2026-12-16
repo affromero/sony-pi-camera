@@ -121,7 +121,7 @@ The live view requests one JPEG at a time over USB. When you focus, change a set
 - The dashboard polls the battery level, shooting mode and settings, including metering mode, live view display, drive mode, image size, aspect ratio, and color temperature (active when White balance is set to **Choose Color Temperature**). Exposure compensation (physical dial) and APS-C crop are adjustable on the body and displayed read-only in the browser. Aperture choices currently assume the tested Sigma lens.
 - Press the shutter in a magnified view to save that framing as a JPEG in the Pi gallery. The Pi crops the camera's full-resolution JPEG at its native pixel size, so a tighter crop has fewer pixels. Choose a JPEG or RAW + JPEG capture setting for framed shots. At **Full frame**, the shutter downloads the camera files directly.
 - Existing SD card folders are unavailable over this body's PC Remote connection. The gallery also picks up photos transferred into the same directory.
-- Open a photo to view its full-resolution JPEG frame, or use **Download** to save the untouched camera file. A ribbon on the thumbnail identifies **Sunrise**, **Sunset**, or **Fixed time** captures. **Scheduled** marks a timer capture with no single identified rule.
+- Open a photo to view its full-resolution JPEG frame, or use **Download** to save the untouched camera file. A ribbon on the thumbnail identifies **Sunrise**, **Sunset**, **Sun angle**, or **Fixed time** captures. **Scheduled** marks a timer capture with no single identified rule.
 - Select **Sleep preview** to stop the live feed until you select **Resume preview**.
 
 ## Share the live camera
@@ -162,9 +162,9 @@ Open the administration menu from the camera controls. Under **Viewer invitation
 
 Under **Scheduled captures**, add a time or select **Edit** beside a saved time, then select **Save schedule** to activate it. Select **×** next to a saved time and confirm to delete it. Deleting the last time turns daily captures off. Choose **Use my time zone** to use the browser's time zone. The countdown shows the Pi timer's next run.
 
-Choose **Sunrise** or **Sunset** to capture at a solar event. Enter the camera coordinates and the number of minutes before or after the event. **Preview next time** calculates the next occurrence without saving or taking a photo. Solar triggers use the schedule's time zone to choose the date, and calculations work offline. The Pi refreshes the upcoming solar times at boot and daily. A missed capture is skipped if the Pi was off.
+Choose **Sun angle**, **Sunrise**, or **Sunset** to capture at a solar event. For **Sun angle**, drag the sun along the 3D sky dome or choose an elevation between -18° and 89° while rising or setting; set **Camera facing** under **Camera location** (default 90° East) to compare the sun's azimuth with the lens view. Existing **Sunrise** and **Sunset** rules include a **Use sun angle** button to convert them in place using their current solar elevation without deleting them. For **Sunrise** or **Sunset**, enter the number of minutes before or after the event. **Preview next time** calculates the next occurrence and solar position without saving or taking a photo. Solar triggers use the schedule's time zone to choose the date, and calculations work offline. The Pi refreshes the upcoming solar times at boot and daily. Days when the sun does not reach a chosen elevation, or missed captures while the Pi was off, are skipped.
 
-Choose **Camera location** to preview tomorrow's sunrise, sunset and weather before saving. For a saved location, the card shows the next scheduled shot and marks it on the arc when it falls during tomorrow's daylight. The forecast request sends coordinates rounded to two decimal places to [Open-Meteo](https://open-meteo.com/). Weather availability does not affect captures.
+Choose **Camera location** to preview tomorrow's 3D sun path, sunrise, sunset and weather before saving. For a saved location, the unified 3D sky dome plots saved solar captures and the next scheduled shot, and lets you drag the sun along the arc to pick an elevation angle directly. The forecast request sends coordinates rounded to two decimal places to [Open-Meteo](https://open-meteo.com/). Weather availability does not affect captures.
 
 Under **Camera location**, use your device's location on HTTPS, search for an address, or open **Pick on the globe** and zoom in to drop a pin. Review the coordinates and select **Save schedule**. You can also enter the coordinates directly.
 
@@ -244,6 +244,19 @@ Sign in as admin and open **AI advice for scheduled captures**. Choose an API or
 Select **Test model** to check that the draft provider, credential and model can return advice for a sample image. The test leaves the camera and saved settings alone. After it passes, select **Analyze a preview before each scheduled shot** and save. Changing the provider, model or key requires another test. Sidedoor encrypts saved API keys on the Pi.
 
 If advice fails, the timer logs the error and takes the photo. Select **Require AI advice before capture** to skip the shot when advice fails.
+
+### Companion host cache and daily timelapse
+
+To offload thumbnail generation, photo serving, and video encoding from a Pi Zero 2 W, run the viewer on a faster machine on the same LAN while keeping USB capture and daily timers on the Pi. Forward the Pi's loopback camera API over SSH (`-L 127.0.0.1:8765:127.0.0.1:8765`), sync `~/camera-photos` to a local directory, and run `camera/timelapse.py`:
+
+```sh
+python3 camera/timelapse.py \
+  --photos /path/to/photos \
+  --cache /path/to/cache \
+  --output /path/to/timelapse
+```
+
+`camera/timelapse.py` pre-generates EXIF-oriented 480px thumbnails and 2048px display previews, prunes removed files, and atomically overwrites `sunrise.mp4`, `sunset.mp4`, and `all.mp4` along with `manifest.json` so disk usage stays bounded. Point `camera/sidedoor/web/server.mjs` at `CAMERA_UPSTREAM`, `CAMERA_TOKEN_FILE`, `PHOTO_ARCHIVE_DIR`, `PHOTO_CACHE_DIR`, and `TIMELAPSE_DIR` to serve cached thumbnails, fast display previews, untouched original downloads, and the daily timelapse player below the gallery.
 
 ## Optional camera uploads over Wi-Fi
 

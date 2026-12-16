@@ -1,6 +1,7 @@
 """Manage one user's daily capture timer through a private systemd socket."""
 
 import json
+import math
 import os
 import pwd
 import re
@@ -8,13 +9,20 @@ import socket
 import subprocess
 import sys
 import tempfile
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from astral import Observer
-from astral.sun import sunrise, sunset
+from astral import Observer, SunDirection
+from astral.sun import (
+    azimuth,
+    elevation,
+    noon,
+    sunrise,
+    sunset,
+    time_at_elevation,
+)
 
 TIME = r"(?:[01][0-9]|2[0-3]):[0-5][0-9]"
 MANAGED = "zz-sony-dashboard.conf"
@@ -36,12 +44,51 @@ def timezone(value: object) -> str:
     return value
 
 
+def validate_solar_rule(rule: object) -> tuple[dict, tuple]:
+    if not isinstance(rule, dict):
+        raise ValueError("Choose a valid solar capture rule.")
+    event = rule.get("event")
+    if event in ("sunrise", "sunset"):
+        if (
+            set(rule) != {"event", "offset"}
+            or type(rule["offset"]) is not int
+            or not -720 <= rule["offset"] <= 720
+        ):
+            raise ValueError("Choose a solar offset of up to 720 minutes.")
+        normalized = {"event": event, "offset": rule["offset"]}
+        return normalized, (event, rule["offset"])
+    if event == "sun":
+        angle = rule.get("elevation")
+        direction = rule.get("direction")
+        if (
+            set(rule) != {"event", "elevation", "direction"}
+            or direction not in ("rising", "setting")
+            or isinstance(angle, bool)
+            or not isinstance(angle, (int, float))
+            or not math.isfinite(angle)
+            or not -18 <= angle <= 89
+        ):
+            raise ValueError(
+                "Choose a sun elevation between -18 and 89 degrees."
+            )
+        deg = round(float(angle), 1)
+        if deg == 0:
+            deg = 0.0
+        normalized = {
+            "event": "sun",
+            "elevation": deg,
+            "direction": direction,
+        }
+        return normalized, ("sun", deg, direction)
+    raise ValueError("Choose a sunrise, sunset, or sun elevation rule.")
+
+
 def validate(data: object) -> dict:
     required = {"enabled", "times", "timezone"}
     if (
         not isinstance(data, dict)
         or not required <= set(data)
-        or (set(data) - required - {"solar", "location"})
+        or (set(data) - required - {"solar", "location", "facing"})
     ):
         raise ValueError("Expected enabled, times, and timezone.")
     times = data["times"]
@@ -59,7 +106,7 @@ def validate(data: object) -> dict:
         raise ValueError(
             "Choose up to 24 distinct times, with at least one when enabled."
         )
-    config = dict(
+    config: dict = dict(
         enabled=data["enabled"],
         times=sorted(times),
         timezone=timezone(data["timezone"]),
@@ -77,23 +124,33 @@ def validate(data: object) -> dict:
         ):
             raise ValueError("Enter valid camera latitude and longitude.")
         config["location"] = location
+    facing = data.get("facing")
+    if facing is not None:
+        if (
+            isinstance(facing, bool)
+            or not isinstance(facing, (int, float))
+            or not math.isfinite(facing)
+            or not 0 <= facing <= 360
+        ):
+            raise ValueError(
+                "Enter a camera facing bearing from 0 to 360 degrees."
+            )
+        bearing = round(float(facing), 1) % 360.0
+        if bearing == 0:
+            bearing = 0.0
+        config["facing"] = bearing
     if rules:
         if location is None:
-            raise ValueError("Set the camera location for sunrise or sunset.")
+            raise ValueError("Set the camera location for solar triggers.")
+        normalized_rules = []
+        seen = set()
         for rule in rules:
-            if (
-                not isinstance(rule, dict)
-                or set(rule) != {"event", "offset"}
-                or rule["event"] not in ("sunrise", "sunset")
-                or type(rule["offset"]) is not int
-                or not -720 <= rule["offset"] <= 720
-            ):
-                raise ValueError("Choose a solar offset of up to 720 minutes.")
-        if len({(rule["event"], rule["offset"]) for rule in rules}) != len(
-            rules
-        ):
-            raise ValueError("Choose distinct sunrise and sunset rules.")
-        config["solar"] = rules
+            normalized, key = validate_solar_rule(rule)
+            if key in seen:
+                raise ValueError("Choose distinct solar capture rules.")
+            seen.add(key)
+            normalized_rules.append(normalized)
+        config["solar"] = normalized_rules
     return config
 
 
@@ -106,20 +163,55 @@ def solar_occurrences(settings: dict, now: datetime) -> list[list[datetime]]:
     today = now.astimezone(zone).date()
     result = []
     for rule in rules:
-        event = sunrise if rule["event"] == "sunrise" else sunset
         dates = []
         for delta in range(-1, 9):
+            day = today + timedelta(days=delta)
             try:
-                at = event(observer, today + timedelta(days=delta), zone)
+                if rule["event"] == "sun":
+                    direction = (
+                        SunDirection.RISING
+                        if rule["direction"] == "rising"
+                        else SunDirection.SETTING
+                    )
+                    at = time_at_elevation(
+                        observer, rule["elevation"], day, direction, zone
+                    )
+                    at = at.astimezone(UTC).replace(microsecond=0)
+                else:
+                    event = sunrise if rule["event"] == "sunrise" else sunset
+                    at = event(observer, day, zone)
+                    at = at.astimezone(UTC).replace(microsecond=0) + timedelta(
+                        minutes=rule["offset"]
+                    )
             except ValueError:
                 continue
-            at = at.astimezone(UTC).replace(microsecond=0) + timedelta(
-                minutes=rule["offset"]
-            )
             if at > now:
                 dates.append(at)
         result.append(dates)
     return result
+
+
+def solar_positions(
+    settings: dict, occurrences: list[list[datetime]]
+) -> list[dict[str, float] | None]:
+    if not occurrences or not settings.get("location"):
+        return []
+    observer = Observer(**settings["location"])
+    positions: list[dict[str, float] | None] = []
+    for dates in occurrences:
+        if not dates:
+            positions.append(None)
+            continue
+        at = dates[0]
+        el = round(elevation(observer, at), 1)
+        az = round(azimuth(observer, at), 1) % 360.0
+        positions.append(
+            {
+                "elevation": 0.0 if el == 0 else el,
+                "azimuth": 0.0 if az == 0 else az,
+            }
+        )
+    return positions
 
 
 def capture_rule(settings: dict, triggered_at: datetime) -> str:
@@ -276,14 +368,26 @@ def tomorrow_sun(settings: dict, now: datetime) -> dict | None:
     zone = ZoneInfo(settings["timezone"])
     day = now.astimezone(zone).date() + timedelta(days=1)
     observer = Observer(**settings["location"])
-    result: dict[str, str | int | None] = {"date": day.isoformat()}
+    result: dict[str, str | int | float | None] = {"date": day.isoformat()}
     for event in (sunrise, sunset):
+        name = event.__name__
         try:
-            result[event.__name__] = int(
-                event(observer, day, zone).timestamp()
-            )
+            at = event(observer, day, zone)
+            result[name] = int(at.timestamp())
+            result[f"{name}Azimuth"] = round(azimuth(observer, at), 1)
         except ValueError:
-            result[event.__name__] = None
+            result[name] = None
+            result[f"{name}Azimuth"] = None
+    solar_noon = noon(observer, day, zone)
+    result["noon"] = int(solar_noon.timestamp())
+    result["noonElevation"] = round(elevation(observer, solar_noon), 1)
+    jun = elevation(observer, noon(observer, date(day.year, 6, 21), zone))
+    dec = elevation(observer, noon(observer, date(day.year, 12, 21), zone))
+    lat = abs(settings["location"]["latitude"])
+    result["yearMaxElevation"] = (
+        90.0 if lat <= 23.44 else round(max(jun, dec), 1)
+    )
+    result["yearMinElevation"] = round(min(jun, dec), 1)
     return result
 
 
@@ -318,9 +422,14 @@ def schedule_response(unit: str, settings: dict) -> dict:
         next_at = timer_timestamp(unit, "NextElapseUSecRealtime")
         if next_at is not None:
             next_capture_at = int(next_at.timestamp())
-    elif not settings.get("solar") and not settings.get("location"):
+    elif (
+        not settings.get("solar")
+        and not settings.get("location")
+        and settings.get("facing") is None
+    ):
         _, _, inherits_timezone = daily_times(ctl("cat", unit))
     now = datetime.now(UTC)
+    occurrences = solar_occurrences(settings, now)
     return {
         **settings,
         "nextCaptureAt": next_capture_at,
@@ -328,8 +437,9 @@ def schedule_response(unit: str, settings: dict) -> dict:
         "tomorrowSun": tomorrow_sun(settings, now),
         "solarNext": [
             int(dates[0].timestamp()) if dates else None
-            for dates in solar_occurrences(settings, now)
+            for dates in occurrences
         ],
+        "solarPosition": solar_positions(settings, occurrences),
     }
 
 
@@ -373,7 +483,11 @@ def update(unit: str, data: object, *, refresh: bool = False) -> dict:
             f"OnCalendar={at:%Y-%m-%d %H:%M:%S} UTC\n" for at in dates
         )
     armed = requested["enabled"] and bool(requested["times"] or dates)
-    if requested.get("solar") or requested.get("location"):
+    if (
+        requested.get("solar")
+        or requested.get("location")
+        or requested.get("facing") is not None
+    ):
         entries, cleared_zone = timer_calendar(content)
         record = {
             "settings": requested,
@@ -435,8 +549,8 @@ def serve(user: str) -> None:
                 conn.settimeout(3)
                 try:
                     with conn.makefile("rb") as stream:
-                        line = stream.readline(8193)
-                    if len(line) > 8192 or not line.endswith(b"\n"):
+                        line = stream.readline(16385)
+                    if len(line) > 16384 or not line.endswith(b"\n"):
                         raise ValueError("Invalid schedule request.")
                     msg = json.loads(line)
                     if msg == {"action": "read"}:
@@ -468,14 +582,19 @@ def serve(user: str) -> None:
                     elif isinstance(msg, dict) and set(msg) == {"preview"}:
                         settings = validate(msg["preview"])
                         now = datetime.now(UTC)
+                        occurrences = solar_occurrences(settings, now)
                         response = {
                             "location": settings.get("location"),
+                            "facing": settings.get("facing"),
                             "timezone": settings["timezone"],
                             "tomorrowSun": tomorrow_sun(settings, now),
                             "solarNext": [
                                 int(dates[0].timestamp()) if dates else None
-                                for dates in solar_occurrences(settings, now)
+                                for dates in occurrences
                             ],
+                            "solarPosition": solar_positions(
+                                settings, occurrences
+                            ),
                         }
                     elif isinstance(msg, dict) and set(msg) == {"update"}:
                         response = schedule_response(

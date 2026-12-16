@@ -18,7 +18,7 @@ export default [
     languageOptions: { globals: globals.browser },
   },
   {
-    files: ['camera/camera.js'],
+    files: ['camera/camera.js', 'camera/sun-picker.js'],
     languageOptions: { sourceType: 'script' },
   },
   {

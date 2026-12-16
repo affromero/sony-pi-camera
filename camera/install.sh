@@ -87,6 +87,7 @@ install -m 644 "$project_dir/camera.py" "$project_dir/camera.html" \
   "$project_dir/schedule.py" \
   "$project_dir/settings.py" \
   "$project_dir/camera.js" "$project_dir/camera.css" \
+  "$project_dir/sun-picker.js" \
   "$project_dir/publish-lan-name.sh" \
   "$project_dir/transfer.py" "$project_dir/scheduled_capture.py" /opt/pi-camera/
 install -d -m 755 /opt/pi-camera/sidedoor/web

@@ -69,3 +69,9 @@ repos:
         language: script
         pass_filenames: false
         always_run: true
+      - id: check-readme-architecture
+        name: Check README architecture matches codebase
+        entry: scripts/hooks/check_readme_architecture.sh
+        language: script
+        pass_filenames: false
+        always_run: true

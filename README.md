@@ -23,33 +23,43 @@ Family members can open that same photo in their read-only viewer and download t
 
 Example setup for watching a backyard bird feeder and sharing photos with family. The scene and settings are simulated.
 
+Schedule daily captures by fixed time, sunrise/sunset offset, or an exact sun elevation angle using the interactive 3D sky dome. The Pi recalculates daily capture times offline from the camera's GPS coordinates and facing direction, and builds separate daily timelapse streams (`sunrise`, `sunset`, `sun`, and `all`).
+
+![Interactive 3D sun-angle schedule picker converting a sunrise rule to a fixed elevation angle](docs/sun-angle-schedule.gif)
+
 ## Why use this?
 
 Keep the lens and image quality of a dedicated camera while a Raspberry Pi handles capture, storage, and remote access.
 
-- **Make a timelapse.** Schedule photos of a growing plant, a backyard feeder, or a workshop project. Assemble the saved frames into a video.
+- **Make a solar-aligned timelapse.** Schedule shots at a consistent sun elevation angle year-round (or convert saved sunrise/sunset offsets in place) and review the assembled daily MP4 streams.
 - **Get AI advice before a shot.** Ask a vision model to inspect a preview and suggest settings for a goal like keeping birds sharp in changing light. [Set up AI advice](SETUP.md#optional-ai-advice-before-capture)
 - **Capture an event.** Run a detector on a separate machine, watch a bird feeder through the USB preview, and ask the Pi to take a full-resolution still when a bird lands. [Connect a computer vision worker](SETUP.md#connect-a-computer-vision-worker)
 
 ## Architecture
 
-The Raspberry Pi controls the Sony camera over USB and stores the photos locally. The owner uses the browser dashboard to adjust settings or take a photo. Family viewers reach the live preview and gallery through a read-only HTTPS relay.
+The Raspberry Pi controls the Sony camera over USB and stores photos locally (including optional FTPS uploads). The owner uses the browser dashboard to adjust settings, manage sun-angle or fixed schedules, or take a photo. Family viewers reach the live preview, gallery, and daily timelapses through the Sidedoor viewer and read-only HTTPS relay, which can also run on a companion host alongside the photo cache and timelapse builder.
 
-The admin can see who is watching the live preview, including Wi-Fi streams, with an approximate country map for public viewers.
+The admin can see who is watching the live preview, including local Wi-Fi streams (optionally advertised via Avahi), with an approximate country map for public viewers.
 
-Scheduled captures run on the Pi even when the separate compute machine is offline. When AI advice is enabled, the timer can send a preview to a vision model before taking the photo.
+Scheduled captures run on the Pi even when any separate compute or companion host is offline. A daily solar refresh timer updates the schedule service offline from GPS coordinates, and when AI advice is enabled the capture timer can ask a vision model before taking a shot.
 
 ```mermaid
 flowchart LR
     Family -->|Public HTTPS| Relay[Viewer relay]
-    Relay -->|Guest Unix socket| Camera[Private camera service]
-    WiFi[Wi-Fi viewers] -->|Optional local HTTP| Camera
-    Owner -->|LAN or VPN HTTPS| Admin[Admin]
-    Admin --> Camera
+    Relay -->|Guest Unix socket| Viewer[Sidedoor viewer]
+    WiFi[Wi-Fi viewers] -->|Optional local HTTP| Viewer
+    LanName[Avahi LAN name] -. Optional mDNS .-> WiFi
+    Owner -->|Admin HTTPS| Viewer
+    Viewer -->|Loopback or SSH tunnel| Camera[Private camera service]
     Compute[Computer vision worker] -->|SSH tunnel| Camera
+    Solar[Daily solar refresh] --> Schedule[Schedule service]
+    Schedule --> Timer[Capture timer]
     Timer --> Camera
     Timer -. Optional preview advice .-> AI[AI provider]
     Camera --> Gallery[Pi gallery]
+    FTPS[FTPS transfer] -. Optional upload .-> Gallery
+    Gallery -. Optional sync .-> Timelapse[Cache and daily timelapse]
+    Timelapse --> Viewer
     Camera --> Worker[Rust camera backend]
     Worker -->|libgphoto2| Sony[USB camera]
 ```
