@@ -29,7 +29,7 @@
 #admin-menu p:empty, #viewer-sessions:empty { display: none; }
 #admin-menu #capture-schedule { padding: 0; margin: 0; border-radius: 0; }
 #admin-menu .schedule-facing-row input { width: 6.5rem; }
-#admin-menu .schedule-facing-presets button, #admin-menu .sun-presets button, #admin-menu .sun-location-bar button { min-height: 2rem; padding: .3rem .55rem; font-size: .78rem; }
+#admin-menu .schedule-facing-presets button, #admin-menu .sun-presets button, #admin-menu .sun-location-bar button, #admin-menu .schedule-row-actions button { min-height: 2rem; padding: .3rem .55rem; font-size: .78rem; }
 #admin-menu .sun-stage-bar button { min-height: 1.9rem; padding: .25rem .55rem; font-size: .75rem; border-color: #334155; background: #162238; color: #e2e8f0; }
 #admin-menu .sun-stage-bar button[aria-pressed="true"] { background: #0284c7; border-color: #38bdf8; color: #fff; }
 #admin-menu .sun-slider-label input[type="range"] { padding: 0; border: 0; background: transparent; }

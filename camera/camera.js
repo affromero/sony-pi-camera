@@ -789,9 +789,21 @@ function scheduledDate(timestamp, timezone, position) {
 function scheduleRules(schedule) {
   return [...schedule.times, ...(schedule.solar ?? [])];
 }
+function convertedSunRule(rule, index) {
+  const raw = savedSchedule.solarPosition?.[index]?.elevation;
+  const clamped = Number.isFinite(raw)
+    ? Math.round(Math.min(89, Math.max(-18, raw)) * 10) / 10
+    : 0;
+  return {
+    event: 'sun',
+    elevation: clamped === 0 ? 0 : clamped,
+    direction: rule.event === 'sunrise' ? 'rising' : 'setting',
+  };
+}
 function scheduleRow(rule) {
   const fixed = typeof rule === 'string';
   const label = fixed ? rule : solarLabel(rule);
+  const index = fixed ? -1 : savedSchedule.solar.indexOf(rule);
   const row = document.createElement('li');
   const detail = document.createElement('div');
   const name = document.createElement('strong');
@@ -799,13 +811,39 @@ function scheduleRow(rule) {
   detail.append(name);
   if (!fixed && savedSchedule.enabled) {
     const next = document.createElement('small');
-    const index = savedSchedule.solar.indexOf(rule);
     next.textContent = scheduledDate(
       savedSchedule.solarNext?.[index],
       savedSchedule.timezone,
       savedSchedule.solarPosition?.[index],
     );
     detail.append(next);
+  }
+  const actions = document.createElement('div');
+  actions.className = 'schedule-row-actions';
+  if (!fixed && (rule.event === 'sunrise' || rule.event === 'sunset')) {
+    const convert = document.createElement('button');
+    convert.type = 'button';
+    convert.className = 'secondary';
+    convert.textContent = 'Use sun angle';
+    convert.title = 'Replace this rule with a fixed sun elevation angle';
+    convert.setAttribute('aria-label', 'Convert ' + label + ' to sun angle');
+    convert.onclick = () => {
+      const converted = convertedSunRule(rule, index);
+      editingTime = rule;
+      $('schedule-time-label').textContent = 'Convert to sun angle';
+      $('schedule-kind').value = 'sun';
+      $('schedule-time').value = '';
+      $('schedule-elevation').value = converted.elevation;
+      $('schedule-elevation-slider').value = converted.elevation;
+      $('schedule-sun-direction').value = converted.direction;
+      syncScheduleTrigger();
+      scheduleDirty = true;
+      $('schedule-status').textContent = 'Replacing ' + label + ' with ' +
+        solarLabel(converted) + '. Select Save schedule to apply.';
+      $('schedule-sun').scrollIntoView({behavior: 'smooth', block: 'nearest'});
+      $('schedule-elevation').focus();
+    };
+    actions.append(convert);
   }
   const edit = document.createElement('button');
   edit.type = 'button';
@@ -819,10 +857,11 @@ function scheduleRow(rule) {
     $('schedule-time').value = fixed ? rule : '';
     $('schedule-offset').value = !fixed && rule.event !== 'sun' ? Math.abs(rule.offset) : 0;
     $('schedule-offset-direction').value = !fixed && rule.event !== 'sun' && rule.offset < 0 ? '-1' : '1';
-    if (!fixed && rule.event === 'sun') {
-      $('schedule-elevation').value = rule.elevation;
-      $('schedule-elevation-slider').value = rule.elevation;
-      $('schedule-sun-direction').value = rule.direction;
+    if (!fixed) {
+      const sunRule = rule.event === 'sun' ? rule : convertedSunRule(rule, index);
+      $('schedule-elevation').value = sunRule.elevation;
+      $('schedule-elevation-slider').value = sunRule.elevation;
+      $('schedule-sun-direction').value = sunRule.direction;
     }
     syncScheduleTrigger();
     $('schedule-kind').focus();
@@ -842,7 +881,8 @@ function scheduleRow(rule) {
     void saveSchedule(schedulePayload(remaining, remaining.length > 0, timezone, location, facing),
       'Deleting capture…');
   };
-  row.append(detail, edit, remove);
+  actions.append(edit, remove);
+  row.append(detail, actions);
   return row;
 }
 let sunPicker;
