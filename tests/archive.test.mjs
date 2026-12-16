@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
 import { BlockList } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -200,6 +200,88 @@ test('LAN viewer runs without access.json and serves cached photos and range-see
 
   assert.equal((await call(port, '/timelapse/sunrise')).status, 404);
   assert.equal((await call(port, '/timelapse/other')).status, 404);
+  assert.equal((await call(port, '/timelapse/sunset/download?fps=99')).status, 404);
+});
+
+test('timelapse download retimes MP4 to requested fps without keeping extra videos and surfaces ffmpeg errors', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'sony-camera-fps-export-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const timelapseDir = join(root, 'timelapse');
+  await mkdir(timelapseDir, { recursive: true });
+  await writeFile(join(timelapseDir, 'sunset.mp4'), 'native-4fps-mp4');
+  await writeFile(join(timelapseDir, 'manifest.json'), JSON.stringify({
+    updatedAt: 1797285000,
+    streams: [{
+      id: 'sunset',
+      label: 'Sunset',
+      frames: 11,
+      fps: 4,
+      duration: 2.75,
+      bytes: 15,
+      fingerprint: 'abcdef123456',
+    }],
+  }));
+
+  const argsLog = join(root, 'ffmpeg-args.json');
+  const fakeFfmpeg = join(root, 'fake-ffmpeg.mjs');
+  await writeFile(fakeFfmpeg, `#!/usr/bin/env node
+import { writeFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+writeFileSync(${JSON.stringify(argsLog)}, JSON.stringify(args));
+if (args.some((arg) => arg.includes('0.5*TB'))) {
+  writeFileSync(args.at(-1), 'retimed-0.5fps-mp4');
+} else {
+  writeFileSync(args.at(-1), 'retimed-1fps-mp4');
+}
+`);
+  await chmod(fakeFfmpeg, 0o755);
+
+  const archive = createArchive({ timelapseDir, ffmpegBin: fakeFfmpeg });
+  const camera = createCamera({ port: 9, cameraToken: 'token', archive });
+  const network = new BlockList();
+  network.addSubnet('127.0.0.1', 32, 'ipv4');
+  const server = await createViewer({
+    origin: 'http://livecamera.local',
+    camera,
+    mode: 'lan',
+    lanNetwork: network,
+    lanAddress: '127.0.0.1',
+  });
+  t.after(() => server.close());
+  const port = await listen(server);
+
+  const slow = await call(port, '/timelapse/sunset/download?fps=0.5');
+  assert.equal(slow.status, 200);
+  assert.equal(slow.data.toString(), 'retimed-0.5fps-mp4');
+  assert.match(slow.headers['content-disposition'], /attachment; filename="timelapse-sunset-0\.5fps\.mp4"/);
+  const recordedArgs = JSON.parse(await readFile(argsLog, 'utf8'));
+  assert.equal(recordedArgs.includes('-c:v'), true);
+  assert.equal(recordedArgs[recordedArgs.indexOf('-c:v') + 1], 'copy');
+  assert.match(recordedArgs[recordedArgs.indexOf('-bsf:v') + 1], /0\.5\*TB/);
+  // Temporary export file created by ffmpeg is deleted after streaming.
+  assert.equal(
+    (await readdir(tmpdir())).some((name) => name === recordedArgs.at(-1).split('/').at(-1)),
+    false,
+  );
+  // Original timelapse directory keeps only the single stored MP4.
+  assert.deepEqual((await readdir(timelapseDir)).filter((name) => name.endsWith('.mp4')), ['sunset.mp4']);
+
+  const brokenFfmpeg = join(root, 'broken-ffmpeg.mjs');
+  await writeFile(brokenFfmpeg, '#!/usr/bin/env node\nprocess.exit(1);\n');
+  await chmod(brokenFfmpeg, 0o755);
+  const brokenArchive = createArchive({ timelapseDir, ffmpegBin: brokenFfmpeg });
+  const brokenCamera = createCamera({ port: 9, cameraToken: 'token', archive: brokenArchive });
+  const brokenServer = await createViewer({
+    origin: 'http://livecamera.local',
+    camera: brokenCamera,
+    mode: 'lan',
+    lanNetwork: network,
+    lanAddress: '127.0.0.1',
+  });
+  t.after(() => brokenServer.close());
+  const brokenPort = await listen(brokenServer);
+  const failed = await call(brokenPort, '/timelapse/sunset/download?fps=1');
+  assert.equal(failed.status, 503);
 });
 
 test('relay forwards Range headers and timelapse routes require authentication on guest origin', async (t) => {

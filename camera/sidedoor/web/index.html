@@ -45,9 +45,16 @@
       </section>
       <section class="gallery" aria-labelledby="photos-heading">
         <div class="gallery-heading">
-          <h2 id="photos-heading">Photos</h2>
+          <div class="gallery-title">
+            <h2 id="photos-heading">Photos</h2>
+            <p id="photos-count" class="gallery-count"></p>
+          </div>
+          <div id="photos-nav" class="gallery-nav" role="group" aria-label="Browse photos" hidden>
+            <button id="photos-prev" type="button" aria-label="Previous photos" title="Scroll to newer photos">Prev</button>
+            <button id="photos-next" type="button" aria-label="Next photos" title="Scroll to older photos">Next</button>
+          </div>
         </div>
-        <ul id="photos"></ul>
+        <ul id="photos" class="photo-carousel"></ul>
       </section>
       <section id="timelapse" hidden></section>
     </section>

@@ -76,3 +76,15 @@ dialog{border:0;padding:0;border-radius:14px;width:min(1100px,calc(100vw - 32px)
 .capture-ribbon[data-kind="sunset"]{background:#633458;color:#fff}
 .preview-tools{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem .65rem}
 .preview-tools .secondary{justify-self:start}
+.library-title{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 10px}
+.library-count{color:#66666d;font-size:13px;font-variant-numeric:tabular-nums}
+.library-nav{display:inline-flex;gap:8px}
+.library-nav .secondary:disabled{opacity:.4;cursor:default}
+.photos{position:relative;display:grid;grid-auto-flow:column;grid-template-columns:none;grid-auto-columns:clamp(10.5rem,16vw,12.5rem);align-items:end;gap:14px;overflow-x:auto;overscroll-behavior-x:contain;scroll-snap-type:x proximity;scroll-behavior:smooth;padding:4.75rem 2rem 1rem;scroll-padding-inline:2rem;border:1px solid #e6e6ec;border-radius:14px;background:#f5f5f8;scrollbar-width:thin}
+.photo{scroll-snap-align:start;background:#fff;border:1px solid #e6e6ec;transform-origin:center bottom;will-change:transform;position:relative;box-shadow:0 2px 6px #1d1d1f12;transition:box-shadow 180ms ease}
+.photo[data-dock-active="true"]{box-shadow:0 12px 26px #1d1d1f2b}
+.photo img{opacity:0;transition:opacity 150ms ease}
+.photo img.loaded{opacity:1}
+.photo-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media(max-width:600px){.photos{grid-auto-columns:min(68vw,13rem);padding:1.15rem .9rem .85rem}}
+@media(prefers-reduced-motion:reduce){.photos{scroll-behavior:auto}.photo,.photo img{transition:none}}

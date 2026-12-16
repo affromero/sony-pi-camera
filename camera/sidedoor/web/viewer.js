@@ -8,6 +8,13 @@ const lock = byId('lock');
 const camera = byId('camera');
 const status = byId('status');
 const photos = byId('photos');
+const photosCount = byId('photos-count');
+const photosNav = byId('photos-nav');
+const photosPrev = byId('photos-prev');
+const photosNext = byId('photos-next');
+const photoStamp = new Intl.DateTimeFormat(undefined, {
+  month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+});
 const preview = byId('preview');
 const previewStatus = byId('preview-status');
 const previewSleep = byId('preview-sleep');
@@ -33,6 +40,10 @@ let photoRequest;
 let photoUrl;
 const photoCache = new Map();
 const photoCacheLifetime = 3 * 60 * 1000;
+const thumbCache = new Map();
+const thumbPending = new Map();
+let thumbAbort = new AbortController();
+let thumbObserver;
 let timer;
 let idleTimer;
 let idleSeconds = 15;
@@ -69,6 +80,168 @@ function setManualSleep(enabled) {
     'Stop streaming in this tab until you resume';
 }
 
+function clearThumbnails() {
+  thumbObserver?.disconnect();
+  thumbObserver = undefined;
+  thumbAbort.abort();
+  thumbAbort = new AbortController();
+  thumbPending.clear();
+  for (const url of thumbCache.values()) URL.revokeObjectURL(url);
+  thumbCache.clear();
+}
+
+function updateCarouselNav() {
+  if (!photosNav || !photosPrev || !photosNext) return;
+  const maxScroll = Math.max(0, photos.scrollWidth - photos.clientWidth);
+  const hasOverflow = maxScroll > 2;
+  photosNav.hidden = !hasOverflow;
+  if (!hasOverflow) return;
+  photosPrev.disabled = photos.scrollLeft <= 2;
+  photosNext.disabled = photos.scrollLeft >= maxScroll - 2;
+}
+
+function scrollCarousel(direction) {
+  const step = Math.max(220, Math.floor(photos.clientWidth * 0.8));
+  photos.scrollBy({ left: direction * step });
+}
+
+function attachDockCarousel(track, itemSelector) {
+  const maxScale = 1.32;
+  const maxLift = 8;
+  const radius = 250;
+  const reducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  const state = new WeakMap();
+  let pointerX = null;
+  let rafId = 0;
+
+  function items() {
+    return [...track.querySelectorAll(itemSelector)].filter((node) => !node.classList.contains('gallery-empty'));
+  }
+
+  function stepFrame() {
+    rafId = 0;
+    const list = items();
+    if (!list.length) return;
+    const trackRect = track.getBoundingClientRect();
+    const metrics = list.map((node) => {
+      const current = state.get(node) ?? { scale: 1, dx: 0 };
+      const width = node.offsetWidth || 160;
+      const center = trackRect.left + node.offsetLeft - track.scrollLeft + width / 2;
+      let targetScale = 1;
+      if (pointerX !== null && !reducedMotion()) {
+        const dist = Math.abs(pointerX - center);
+        if (dist < radius) {
+          const weight = 0.5 * (1 + Math.cos((Math.PI * dist) / radius));
+          targetScale = 1 + (maxScale - 1) * weight;
+        }
+      }
+      return { node, current, width, center, targetScale };
+    });
+
+    const extras = metrics.map((m) => (m.targetScale - 1) * m.width);
+    const totalExtra = extras.reduce((sum, val) => sum + val, 0);
+    let anchor = totalExtra / 2;
+    if (pointerX !== null && totalExtra > 0) {
+      let prefix = 0;
+      let matched = false;
+      for (let i = 0; i < metrics.length; i++) {
+        const half = metrics[i].width / 2;
+        if (pointerX <= metrics[i].center + half) {
+          const frac = Math.min(1, Math.max(0, (pointerX - (metrics[i].center - half)) / metrics[i].width));
+          anchor = prefix + extras[i] * frac;
+          matched = true;
+          break;
+        }
+        prefix += extras[i];
+      }
+      if (!matched) anchor = totalExtra;
+      const maxAnchor = track.scrollLeft + 16;
+      if (anchor > maxAnchor) anchor = maxAnchor;
+    }
+
+    let running = 0;
+    let activeIndex = -1;
+    let peakScale = 1.04;
+    let needsMore = false;
+    for (let i = 0; i < metrics.length; i++) {
+      const m = metrics[i];
+      const targetDx = totalExtra > 0 ? running + extras[i] / 2 - anchor : 0;
+      running += extras[i];
+      const nextScale = m.current.scale + (m.targetScale - m.current.scale) * 0.28;
+      const nextDx = m.current.dx + (targetDx - m.current.dx) * 0.28;
+      const settledScale = Math.abs(nextScale - m.targetScale) < 0.002 ? m.targetScale : nextScale;
+      const settledDx = Math.abs(nextDx - targetDx) < 0.15 ? targetDx : nextDx;
+      if (settledScale !== m.targetScale || settledDx !== targetDx) needsMore = true;
+      state.set(m.node, { scale: settledScale, dx: settledDx });
+      if (settledScale > peakScale) {
+        peakScale = settledScale;
+        activeIndex = i;
+      }
+      const progress = (settledScale - 1) / (maxScale - 1);
+      if (settledScale <= 1.001 && Math.abs(settledDx) < 0.2) {
+        m.node.style.transform = '';
+        m.node.style.zIndex = '';
+      } else {
+        const lift = progress * maxLift;
+        m.node.style.transform = `translate3d(${settledDx.toFixed(2)}px, ${(-lift).toFixed(2)}px, 0) scale(${settledScale.toFixed(4)})`;
+        m.node.style.zIndex = String(Math.round(1 + progress * 20));
+      }
+    }
+    for (let i = 0; i < metrics.length; i++) {
+      if (i === activeIndex) metrics[i].node.dataset.dockActive = 'true';
+      else delete metrics[i].node.dataset.dockActive;
+    }
+    if (needsMore) rafId = requestAnimationFrame(stepFrame);
+  }
+
+  function schedule() {
+    if (!rafId) rafId = requestAnimationFrame(stepFrame);
+  }
+
+  track.addEventListener('pointermove', (event) => {
+    if (event.pointerType !== 'mouse' || reducedMotion()) return;
+    pointerX = event.clientX;
+    schedule();
+  });
+  track.addEventListener('pointerleave', () => {
+    pointerX = null;
+    schedule();
+  });
+  track.addEventListener('focusin', (event) => {
+    if (reducedMotion()) return;
+    const item = event.target.closest?.(itemSelector);
+    if (!item || !track.contains(item)) return;
+    const rect = item.getBoundingClientRect();
+    pointerX = rect.left + rect.width / 2;
+    schedule();
+  });
+  track.addEventListener('focusout', (event) => {
+    if (!track.contains(event.relatedTarget)) {
+      pointerX = null;
+      schedule();
+    }
+  });
+  track.addEventListener('scroll', () => {
+    if (pointerX !== null) schedule();
+  }, { passive: true });
+
+  return {
+    reset() {
+      pointerX = null;
+      schedule();
+    },
+  };
+}
+
+const photoDock = attachDockCarousel(photos, 'li');
+
+if (photosPrev && photosNext) {
+  photosPrev.addEventListener('click', () => scrollCarousel(-1));
+  photosNext.addEventListener('click', () => scrollCarousel(1));
+  photos.addEventListener('scroll', updateCarouselNav, { passive: true });
+  window.addEventListener('resize', updateCarouselNav, { passive: true });
+}
+
 function locked() {
   generation++;
   galleryRequest++;
@@ -80,7 +253,11 @@ function locked() {
   clearFrame();
   previewStatus.hidden = false;
   previewStatus.textContent = 'Waiting for the camera…';
+  clearThumbnails();
+  photoDock.reset();
   photos.replaceChildren();
+  if (photosCount) photosCount.textContent = '';
+  if (photosNav) photosNav.hidden = true;
   timelapse.reset();
   clearPhoto();
   photoCache.clear();
@@ -201,27 +378,90 @@ photoDialog.addEventListener('click', (event) => {
   if (event.target === photoDialog) photoDialog.close();
 });
 
+async function fetchThumbnailUrl(encoded, key) {
+  const cached = thumbCache.get(key);
+  if (cached) return cached;
+  let pending = thumbPending.get(key);
+  if (!pending) {
+    const signal = thumbAbort.signal;
+    pending = fetch('/thumbnail/' + encoded, { signal }).then(async (response) => {
+      if (signal.aborted) return null;
+      if (response.status === 401) {
+        locked();
+        return null;
+      }
+      if (!response.ok) return null;
+      const blob = await response.blob();
+      if (signal.aborted) return null;
+      const url = URL.createObjectURL(blob);
+      thumbCache.set(key, url);
+      return url;
+    }).catch(() => null).finally(() => {
+      thumbPending.delete(key);
+    });
+    thumbPending.set(key, pending);
+  }
+  return pending;
+}
+
+function hydrateThumbnail(image) {
+  if (!image || image.dataset.loaded === '1') return;
+  const key = image.dataset.thumbKey;
+  const encoded = image.dataset.encoded;
+  if (!key || !encoded) return;
+  image.dataset.loaded = '1';
+  void fetchThumbnailUrl(encoded, key).then((url) => {
+    if (!url || !image.isConnected) return;
+    image.addEventListener('load', () => image.classList.add('loaded'), { once: true });
+    image.src = url;
+    if (image.complete && image.naturalWidth > 0) image.classList.add('loaded');
+  });
+}
+
+function ensureThumbObserver() {
+  if (thumbObserver || typeof IntersectionObserver !== 'function') return thumbObserver;
+  thumbObserver = new IntersectionObserver((items) => {
+    for (const item of items) {
+      if (!item.isIntersecting) continue;
+      thumbObserver?.unobserve(item.target);
+      hydrateThumbnail(item.target);
+    }
+  }, { root: photos, rootMargin: '0px 320px' });
+  return thumbObserver;
+}
+
 function renderPhotos(entries) {
+  const activeKeys = new Set();
+  const prevScroll = photos.scrollLeft;
+  thumbObserver?.disconnect();
+  thumbObserver = undefined;
+  const observer = ensureThumbObserver();
+  const imagesToLoad = [];
   const rows = entries.map(({ name, bytes, saved, scheduled }) => {
     const row = document.createElement('li');
     const link = document.createElement('button');
     const encoded = encodeURIComponent(name);
+    const thumbKey = `${name}:${saved ?? ''}:${bytes ?? ''}`;
+    activeKeys.add(thumbKey);
     link.type = 'button';
     link.onclick = () => openPhoto(name, encoded, bytes, saved);
     link.className = 'photo-link';
-    link.title = 'Open this photo in the viewer';
+    link.title = name;
     const thumb = document.createElement('span');
     thumb.className = 'photo-thumbnail';
     const image = document.createElement('img');
     image.alt = '';
-    image.loading = 'lazy';
     image.decoding = 'async';
+    image.dataset.thumbKey = thumbKey;
+    image.dataset.encoded = encoded;
     image.addEventListener('error', () => image.remove(), { once: true });
-    image.src = '/thumbnail/' + encoded;
     thumb.append(image);
-    const filename = document.createElement('span');
-    filename.textContent = name;
-    link.append(thumb, filename);
+    const caption = document.createElement('span');
+    caption.className = 'photo-caption';
+    caption.textContent = Number.isFinite(saved) && saved > 0
+      ? photoStamp.format(new Date(saved * 1000))
+      : name;
+    link.append(thumb, caption);
     const size = document.createElement('span');
     size.textContent = fileSize(bytes);
     const actions = document.createElement('div');
@@ -235,14 +475,36 @@ function renderPhotos(entries) {
     }
     actions.append(size);
     row.append(link, actions);
+    imagesToLoad.push([image, thumbKey]);
     return row;
   });
+  for (const [key, url] of thumbCache.entries()) {
+    if (!activeKeys.has(key)) {
+      URL.revokeObjectURL(url);
+      thumbCache.delete(key);
+    }
+  }
   photos.replaceChildren(...rows);
+  for (const [image, thumbKey] of imagesToLoad) {
+    if (thumbCache.has(thumbKey) || !observer) {
+      hydrateThumbnail(image);
+    } else {
+      observer.observe(image);
+    }
+  }
+  if (photosCount) {
+    photosCount.textContent = rows.length
+      ? `${rows.length} ${rows.length === 1 ? 'photo' : 'photos'}`
+      : '';
+  }
   if (!rows.length) {
     const empty = document.createElement('li');
+    empty.className = 'gallery-empty';
     empty.textContent = 'No photos yet.';
     photos.append(empty);
   }
+  photos.scrollLeft = Math.min(prevScroll, Math.max(0, photos.scrollWidth - photos.clientWidth));
+  requestAnimationFrame(updateCarouselNav);
 }
 
 function showFrame(blob) {

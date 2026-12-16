@@ -53,6 +53,12 @@ class TimelapseTest(unittest.TestCase):
             with Image.open(thumb_file) as thumb:
                 self.assertLessEqual(max(thumb.size), timelapse.THUMB_MAX_DIM)
                 self.assertGreater(thumb.height, thumb.width)
+            self.assertEqual(
+                (cache / "thumbs" / ".spec")
+                .read_text(encoding="utf-8")
+                .strip(),
+                timelapse.THUMB_SPEC,
+            )
             with Image.open(display_file) as display:
                 self.assertLessEqual(
                     max(display.size), timelapse.DISPLAY_MAX_DIM
@@ -110,9 +116,19 @@ class TimelapseTest(unittest.TestCase):
                 [1796909853, 1796939348, 1796996303, 1797025755],
             )
             self.assertEqual(len(ffmpeg_calls), 3)
+            expected_counts = {"sunrise": "2", "sunset": "2", "all": "4"}
             for cmd in ffmpeg_calls:
                 self.assertIn("-g", cmd)
                 self.assertIn("+faststart", cmd)
+                self.assertIn("-video_track_timescale", cmd)
+                self.assertEqual(
+                    cmd[cmd.index("-video_track_timescale") + 1], "60000"
+                )
+                self.assertIn("-frames:v", cmd)
+                stem = Path(cmd[-1]).stem.split("-")[1]
+                self.assertEqual(
+                    cmd[cmd.index("-frames:v") + 1], expected_counts[stem]
+                )
             self.assertEqual(
                 sorted(p.name for p in output.glob("*.mp4")),
                 ["all.mp4", "sunrise.mp4", "sunset.mp4"],

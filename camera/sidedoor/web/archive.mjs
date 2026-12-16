@@ -1,7 +1,8 @@
 import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
 import { lstat, mkdir, open, readdir, readFile, realpath, rename, unlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { extname, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
@@ -12,9 +13,17 @@ const TIMELAPSE_SCRIPT = fileURLToPath(new URL('../../timelapse.py', import.meta
 const BADGE_RE = /^\d{8}-\d{6}-[0-9a-f]{8}-(scheduled|sunrise|sunset|fixed)(?:-framed)?\.[A-Za-z0-9]+$/;
 const RASTER_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
 const TIMELAPSE_IDS = new Set(['sunrise', 'sunset', 'all']);
-const THUMB_MAX_DIM = 480;
+const EXPORT_FPS = new Map([
+  ['0.5', 0.5],
+  ['1', 1],
+  ['3', 3],
+  ['5', 5],
+  ['10', 10],
+]);
+const THUMB_MAX_DIM = 360;
 const DISPLAY_MAX_DIM = 2048;
 const MAX_RENDER_CONCURRENCY = 4;
+const MAX_THUMB_MEMORY_ENTRIES = 256;
 
 export function cacheKey(name) {
   return createHash('sha256').update(name, 'utf8').digest('hex') + '.jpg';
@@ -78,8 +87,10 @@ export function createArchive({
   cacheDir,
   timelapseDir,
   pythonBin = process.env.TIMELAPSE_PYTHON || '',
+  ffmpegBin = process.env.TIMELAPSE_FFMPEG || 'ffmpeg',
 } = {}) {
   const inFlight = new Map();
+  const thumbMemory = new Map();
   let activeRenders = 0;
   const renderQueue = [];
 
@@ -115,7 +126,7 @@ export function createArchive({
       try {
         await execFileAsync(
           '/usr/bin/sips',
-          ['-s', 'format', 'jpeg', '-s', 'formatOptions', '86', '-Z', String(maxDim), sourcePath, '--out', tmpPath],
+          ['-s', 'format', 'jpeg', '-s', 'formatOptions', maxDim <= THUMB_MAX_DIM ? '74' : '86', '-Z', String(maxDim), sourcePath, '--out', tmpPath],
           { timeout: 60_000 },
         );
         await rename(tmpPath, targetPath);
@@ -231,7 +242,20 @@ export function createArchive({
     try {
       const cached = await ensureCached('thumbs', name, sourcePath, sourceStat, THUMB_MAX_DIM);
       if (!cached) return null;
-      return await readFile(cached);
+      const cachedStat = await lstat(cached);
+      const memKey = `${cacheKey(name)}:${cachedStat.mtimeMs}:${cachedStat.size}`;
+      const hit = thumbMemory.get(memKey);
+      if (hit) {
+        thumbMemory.delete(memKey);
+        thumbMemory.set(memKey, hit);
+        return hit;
+      }
+      const bytes = await readFile(cached);
+      thumbMemory.set(memKey, bytes);
+      if (thumbMemory.size > MAX_THUMB_MEMORY_ENTRIES) {
+        thumbMemory.delete(thumbMemory.keys().next().value);
+      }
+      return bytes;
     } catch {
       return null;
     }
@@ -320,6 +344,9 @@ export function createArchive({
     if (sourcePath) await unlink(sourcePath).catch(() => {});
     if (cacheDir) {
       const key = cacheKey(name);
+      for (const memKey of thumbMemory.keys()) {
+        if (memKey.startsWith(key + ':')) thumbMemory.delete(memKey);
+      }
       await unlink(join(cacheDir, 'thumbs', key)).catch(() => {});
       await unlink(join(cacheDir, 'display', key)).catch(() => {});
     }
@@ -364,59 +391,110 @@ export function createArchive({
     };
   }
 
-  async function streamTimelapse(id, request, response, { attachment = false } = {}) {
+  async function retimeTimelapse(sourcePath, fpsNum) {
+    const tmpPath = join(
+      tmpdir(),
+      `sony-timelapse-${process.pid}-${randomUUID()}.mp4`,
+    );
+    const expr = `setts=pts=round(N/(${fpsNum}*TB)):dts=round(N/(${fpsNum}*TB)):duration=round(1/(${fpsNum}*TB))`;
+    try {
+      await withRenderSlot(() => execFileAsync(
+        ffmpegBin,
+        [
+          '-y',
+          '-v', 'error',
+          '-i', sourcePath,
+          '-c:v', 'copy',
+          '-video_track_timescale', '60000',
+          '-bsf:v', expr,
+          '-movflags', '+faststart',
+          tmpPath,
+        ],
+        { timeout: 60_000 },
+      ));
+      return tmpPath;
+    } catch (error) {
+      await unlink(tmpPath).catch(() => {});
+      throw error;
+    }
+  }
+
+  async function streamTimelapse(id, request, response, { attachment = false, fps = null } = {}) {
     if (!TIMELAPSE_IDS.has(id) || !timelapseDir) return 404;
     const videoPath = await resolveSafeFile(timelapseDir, `${id}.mp4`);
     if (!videoPath) return 404;
-    const opened = await openRegular(videoPath);
-    if (!opened) return 404;
-    const { handle, info } = opened;
-    const size = info.size;
-    const parsed = parseByteRange(request.headers.range, size);
-    if (parsed.kind === 'invalid') {
-      await handle.close();
-      response.writeHead(416, {
-        'Accept-Ranges': 'bytes',
-        'Content-Range': `bytes */${size}`,
-      });
-      response.end();
-      return 416;
-    }
-    const isPartial = parsed.kind === 'partial';
-    const start = isPartial ? parsed.start : 0;
-    const end = isPartial ? parsed.end : Math.max(0, size - 1);
-    const length = size === 0 ? 0 : end - start + 1;
-    response.setHeader('Content-Type', 'video/mp4');
-    response.setHeader('Accept-Ranges', 'bytes');
-    response.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
-    response.setHeader('Content-Length', String(length));
-    if (attachment) {
-      response.setHeader('Content-Disposition', `attachment; filename="timelapse-${id}.mp4"`);
-    }
-    if (isPartial) {
-      response.setHeader('Content-Range', `bytes ${start}-${end}/${size}`);
-    }
-    const status = isPartial ? 206 : 200;
-    response.writeHead(status);
-    if (request.method === 'HEAD' || length === 0) {
-      response.end();
-      await handle.close();
-      return status;
-    }
-    const stream = handle.createReadStream({ start, end, autoClose: true });
-    const abort = () => stream.destroy();
-    response.once('close', abort);
-    try {
-      await pipeline(stream, response);
-    } catch (error) {
-      if (error?.code !== 'ERR_STREAM_PREMATURE_CLOSE') {
-        stream.destroy();
-        await handle.close().catch(() => {});
+    const fpsKey = fps === null || fps === undefined || fps === '' ? null : String(fps);
+    let sourcePath = videoPath;
+    let tempExport = null;
+    if (attachment && fpsKey !== null) {
+      const targetFps = EXPORT_FPS.get(fpsKey);
+      if (!targetFps) return 400;
+      const manifest = await timelapseManifest();
+      const entry = manifest.streams.find((item) => item.id === id);
+      const nativeFps = entry?.fps > 0 ? entry.fps : 4;
+      if (Math.abs(targetFps - nativeFps) > 1e-6) {
+        try {
+          tempExport = await retimeTimelapse(videoPath, targetFps);
+          sourcePath = tempExport;
+        } catch {
+          return 503;
+        }
       }
-    } finally {
-      response.off('close', abort);
     }
-    return status;
+    try {
+      const opened = await openRegular(sourcePath);
+      if (!opened) return 404;
+      const { handle, info } = opened;
+      const size = info.size;
+      const parsed = parseByteRange(request.headers.range, size);
+      if (parsed.kind === 'invalid') {
+        await handle.close();
+        response.writeHead(416, {
+          'Accept-Ranges': 'bytes',
+          'Content-Range': `bytes */${size}`,
+        });
+        response.end();
+        return 416;
+      }
+      const isPartial = parsed.kind === 'partial';
+      const start = isPartial ? parsed.start : 0;
+      const end = isPartial ? parsed.end : Math.max(0, size - 1);
+      const length = size === 0 ? 0 : end - start + 1;
+      response.setHeader('Content-Type', 'video/mp4');
+      response.setHeader('Accept-Ranges', 'bytes');
+      response.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+      response.setHeader('Content-Length', String(length));
+      if (attachment) {
+        const suffix = fpsKey ? `-${fpsKey}fps` : '';
+        response.setHeader('Content-Disposition', `attachment; filename="timelapse-${id}${suffix}.mp4"`);
+      }
+      if (isPartial) {
+        response.setHeader('Content-Range', `bytes ${start}-${end}/${size}`);
+      }
+      const status = isPartial ? 206 : 200;
+      response.writeHead(status);
+      if (request.method === 'HEAD' || length === 0) {
+        response.end();
+        await handle.close();
+        return status;
+      }
+      const stream = handle.createReadStream({ start, end, autoClose: true });
+      const abort = () => stream.destroy();
+      response.once('close', abort);
+      try {
+        await pipeline(stream, response);
+      } catch (error) {
+        if (error?.code !== 'ERR_STREAM_PREMATURE_CLOSE') {
+          stream.destroy();
+          await handle.close().catch(() => {});
+        }
+      } finally {
+        response.off('close', abort);
+      }
+      return status;
+    } finally {
+      if (tempExport) await unlink(tempExport).catch(() => {});
+    }
   }
 
   async function timelapsePoster(id, response) {
