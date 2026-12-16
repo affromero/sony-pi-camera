@@ -849,7 +849,7 @@ function scheduleRow(rule) {
       scheduleDirty = true;
       $('schedule-status').textContent = 'Replacing ' + label + ' with ' +
         solarLabel(converted) + '. Select Save schedule to apply.';
-      $('schedule-sun').scrollIntoView({behavior: 'smooth', block: 'nearest'});
+      $('schedule-outlook').scrollIntoView({behavior: 'smooth', block: 'nearest'});
       $('schedule-elevation').focus();
     };
     actions.append(convert);
@@ -915,7 +915,13 @@ function ensureSunPicker() {
       $('schedule-elevation').value = elevation;
       $('schedule-elevation-slider').value = elevation;
       $('schedule-sun-direction').value = direction;
-      if (userDrag) scheduleEdited();
+      if (userDrag) {
+        if ($('schedule-kind').value !== 'sun') {
+          $('schedule-kind').value = 'sun';
+          syncScheduleTrigger();
+        }
+        scheduleEdited();
+      }
     },
   });
   return sunPicker;
@@ -954,22 +960,70 @@ function syncLocationSummary() {
   }
   return {hasLocation, lat, lon, facing};
 }
+let outlookSunDate;
+function activeDomeTarget(latitude, longitude, dateStr) {
+  const kind = $('schedule-kind').value;
+  if (kind === 'sun') {
+    const el = $('schedule-elevation').valueAsNumber;
+    return {
+      elevation: Number.isFinite(el) ? el : 5,
+      direction: $('schedule-sun-direction').value === 'setting' ? 'setting' : 'rising',
+    };
+  }
+  if ((kind === 'sunrise' || kind === 'sunset') && window.SunAnglePicker && dateStr) {
+    const offset = $('schedule-offset').valueAsNumber;
+    const mins = Number.isFinite(offset) ? offset * Number($('schedule-offset-direction').value) : 0;
+    const arc = window.SunAnglePicker.computeDayArc(dateStr, latitude, longitude, 64);
+    const anchor = kind === 'sunrise' ? arc.sunrise : arc.sunset;
+    if (anchor) {
+      const targetMs = anchor.ms + mins * 60000;
+      const pos = window.SunAnglePicker.solarPosition(targetMs, latitude, longitude);
+      const clamped = Math.round(Math.min(89, Math.max(-18, pos.elevation)) * 10) / 10;
+      return {
+        elevation: clamped === 0 ? 0 : clamped,
+        direction: targetMs <= arc.noon.ms ? 'rising' : 'setting',
+      };
+    }
+  }
+  const solar = savedSchedule?.solar ?? [];
+  if (solar.length) {
+    const first = solar[0];
+    if (first.event === 'sun') return {elevation: first.elevation, direction: first.direction};
+    return convertedSunRule(first, 0);
+  }
+  return {elevation: 5, direction: 'rising'};
+}
+function savedDomeMarkers() {
+  const solar = savedSchedule?.solar ?? [];
+  const markers = [];
+  for (let i = 0; i < solar.length; i += 1) {
+    const rule = solar[i];
+    if (rule.event === 'sun') {
+      markers.push({elevation: rule.elevation, direction: rule.direction});
+    } else if (savedSchedule?.solarPosition?.[i]) {
+      markers.push(convertedSunRule(rule, i));
+    }
+  }
+  return markers;
+}
 function syncSunPicker() {
   const {hasLocation, lat, lon, facing} = syncLocationSummary();
-  if ($('schedule-sun').hidden) return;
+  if ($('schedule-outlook').hidden || $('outlook-daylight').hidden) return;
   const picker = ensureSunPicker();
   if (!picker) return;
-  const el = $('schedule-elevation').valueAsNumber;
-  const savedSunRules = (savedSchedule?.solar ?? []).filter(rule => rule.event === 'sun');
+  const latitude = hasLocation ? lat : (savedSchedule?.location?.latitude ?? 40.0);
+  const longitude = hasLocation ? lon : (savedSchedule?.location?.longitude ?? 0.0);
+  const dateStr = outlookSunDate || savedSchedule?.tomorrowSun?.date;
+  const target = activeDomeTarget(latitude, longitude, dateStr);
   picker.update({
-    latitude: hasLocation ? lat : (savedSchedule?.location?.latitude ?? 40.0),
-    longitude: hasLocation ? lon : (savedSchedule?.location?.longitude ?? 0.0),
+    latitude,
+    longitude,
     timezone: $('schedule-zone').value.trim() || savedSchedule?.timezone || 'UTC',
     facing,
-    dateStr: savedSchedule?.tomorrowSun?.date,
-    elevation: Number.isFinite(el) ? el : 5,
-    direction: $('schedule-sun-direction').value === 'setting' ? 'setting' : 'rising',
-    savedSunRules,
+    dateStr,
+    elevation: target.elevation,
+    direction: target.direction,
+    savedSunRules: savedDomeMarkers(),
   });
 }
 function syncScheduleTrigger() {
@@ -977,12 +1031,11 @@ function syncScheduleTrigger() {
   $('schedule-time').hidden = kind !== 'fixed';
   $('schedule-solar').hidden = kind !== 'sunrise' && kind !== 'sunset';
   $('schedule-sun').hidden = kind !== 'sun';
-  if (kind !== 'sun') sunPicker?.stopAnimation();
   if ((kind === 'sunrise' || kind === 'sunset' || kind === 'sun') && !$('schedule-latitude').value)
     document.querySelector('.schedule-location').open = true;
   $('schedule-solar-preview').textContent = '';
   $('schedule-sun-preview').textContent = '';
-  if (kind === 'sun') requestAnimationFrame(syncSunPicker);
+  requestAnimationFrame(syncSunPicker);
 }
 function schedulePayload(rules, enabled, timezone, location, facing) {
   const payload = {
@@ -1248,6 +1301,15 @@ $('schedule-sun-direction').onchange = () => {
   scheduleEdited();
   syncSunPicker();
 };
+$('schedule-offset').oninput = () => {
+  sunPicker?.stopAnimation();
+  syncSunPicker();
+};
+$('schedule-offset-direction').onchange = () => {
+  sunPicker?.stopAnimation();
+  scheduleEdited();
+  syncSunPicker();
+};
 for (const button of document.querySelectorAll('[data-sun-el]')) {
   button.onclick = () => {
     sunPicker?.stopAnimation();
@@ -1365,14 +1427,8 @@ function showOutlook(schedule, preview = false) {
   }).format(new Date(sun.date + 'T12:00:00Z'));
   $('outlook-sunrise').textContent = sun.sunrise ? formatTime.format(sun.sunrise * 1000) : 'No sunrise';
   $('outlook-sunset').textContent = sun.sunset ? formatTime.format(sun.sunset * 1000) : 'No sunset';
-  const marker = $('outlook-marker');
-  marker.hidden = !next || !sun.sunrise || !sun.sunset || sun.sunset <= sun.sunrise ||
-    next < sun.sunrise || next > sun.sunset;
-  if (!marker.hidden) {
-    const position = Math.PI * (next - sun.sunrise) / (sun.sunset - sun.sunrise);
-    marker.style.left = 50 * (1 - Math.cos(position)) + '%';
-    marker.style.top = 100 * (1 - Math.sin(position)) + '%';
-  }
+  outlookSunDate = sun.date;
+  requestAnimationFrame(syncSunPicker);
   if (preview) {
     showForecast(schedule.forecast, sun.date);
     return;
@@ -1500,7 +1556,7 @@ $('capture-schedule').ontoggle = () => {
   if ($('capture-schedule').open) {
     loadSchedule();
     if (savedSchedule && !previewingLocation) showOutlook(savedSchedule);
-    if (!$('schedule-sun').hidden) requestAnimationFrame(syncSunPicker);
+    requestAnimationFrame(syncSunPicker);
   } else {
     sunPicker?.stopAnimation();
   }
