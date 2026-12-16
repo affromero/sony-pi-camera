@@ -5,6 +5,7 @@ for (const [id, hint] of Object.entries({
   'mag-level': 'Current camera magnification',
   'capture-schedule': 'Choose when the camera takes photos automatically',
   'schedule-retry': 'Try to load the saved schedule again',
+  'photo-kind': 'Filter photos by sunrise, sunset, fixed schedule, or manual capture',
   'photo-from': 'Show photos saved on or after this date',
   'photo-through': 'Show photos saved on or before this date',
   'photo-sort': 'Choose whether newer or older photos come first',
@@ -667,10 +668,14 @@ function hydrateLibraryThumb(img) {
     if (img.complete && img.naturalWidth > 0) img.classList.add('loaded');
   });
 }
-function renderPhotos() {
+function renderPhotos(resetScroll = false) {
+  const kind = $('photo-kind') ? $('photo-kind').value : 'all';
   const from = $('photo-from').value;
   const through = $('photo-through').value;
-  const visible = library.filter(({saved}) => {
+  const visible = library.filter(({saved, scheduled}) => {
+    if (kind === 'manual' && scheduled) return false;
+    if (kind === 'fixed' && scheduled !== 'fixed' && scheduled !== 'scheduled') return false;
+    if (kind !== 'all' && kind !== 'manual' && kind !== 'fixed' && scheduled !== kind) return false;
     const date = new Date(saved * 1000);
     const day = [date.getFullYear(), String(date.getMonth()+1).padStart(2,'0'), String(date.getDate()).padStart(2,'0')].join('-');
     return (!from || day >= from) && (!through || day <= through);
@@ -678,14 +683,18 @@ function renderPhotos() {
   if ($('photo-sort').value === 'old') visible.reverse();
   const grid = $('photos');
   const signature = JSON.stringify(visible);
-  $('photos-message').textContent = visible.length ? '' : library.length ? 'No photos in this date range.' : 'No photos yet.';
-  if ($('photos-count')) $('photos-count').textContent = visible.length ? `${visible.length} ${visible.length === 1 ? 'photo' : 'photos'}` : '';
+  $('photos-message').textContent = visible.length ? '' : library.length ? 'No photos match these filters.' : 'No photos yet.';
+  if ($('photos-count')) {
+    if (!library.length) $('photos-count').textContent = '';
+    else if (visible.length !== library.length) $('photos-count').textContent = `${visible.length} of ${library.length} photos`;
+    else $('photos-count').textContent = `${library.length} ${library.length === 1 ? 'photo' : 'photos'}`;
+  }
   if (grid.dataset.signature === signature) {
     requestAnimationFrame(updateCarouselNav);
     return;
   }
   grid.dataset.signature = signature;
-  const prevScroll = grid.scrollLeft;
+  const prevScroll = resetScroll ? 0 : grid.scrollLeft;
   const liveKeys = new Set(library.map(({name, saved, bytes}) => `${name}:${saved}:${bytes}`));
   for (const [key, url] of thumbCache.entries()) {
     if (!liveKeys.has(key)) { URL.revokeObjectURL(url); thumbCache.delete(key); }
@@ -755,7 +764,7 @@ $('capture').onclick = async () => {
     }
   });
 };
-for (const id of ['photo-from','photo-through','photo-sort']) $(id).onchange = renderPhotos;
+for (const id of ['photo-kind','photo-from','photo-through','photo-sort']) if ($(id)) $(id).onchange = () => renderPhotos(true);
 function syncPhotos() { if (connected() && !document.hidden) photos(); }
 setInterval(syncPhotos, 5000);
 document.addEventListener('visibilitychange', syncPhotos);

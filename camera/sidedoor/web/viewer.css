@@ -97,6 +97,77 @@ button[type="submit"]:hover, #save-passkey:hover { background: #004fa8; }
 .gallery-nav { display: inline-flex; gap: .4rem; }
 .gallery-nav button { min-height: 2.25rem; padding: .35rem .75rem; font-size: .85rem; }
 .gallery-nav button:disabled { cursor: default; opacity: .4; }
+.gallery-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .65rem .9rem;
+  margin-top: .75rem;
+}
+.gallery-kinds {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: .25rem;
+  padding: .25rem;
+  border-radius: .75rem;
+  background: #ececf0;
+}
+.gallery-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: .4rem;
+  min-height: 2.25rem;
+  padding: .3rem .7rem;
+  border: 0;
+  border-radius: .55rem;
+  background: transparent;
+  color: var(--quiet);
+  font-size: .84rem;
+  font-weight: 600;
+}
+.gallery-kind:hover { background: #e1e1e8; color: var(--ink); }
+.gallery-kind[aria-pressed="true"] {
+  background: #fff;
+  color: var(--ink);
+  box-shadow: 0 1px 2px #1d1d1f1a;
+}
+.gallery-dot { width: .5rem; height: .5rem; border-radius: 50%; background: #64748b; flex: none; }
+.gallery-kind[data-kind="sunrise"] .gallery-dot { background: #d9922c; }
+.gallery-kind[data-kind="sunset"] .gallery-dot { background: #633458; }
+.gallery-kind[data-kind="fixed"] .gallery-dot { background: #334155; }
+.gallery-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .45rem .6rem;
+}
+.gallery-field {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  color: var(--quiet);
+  font-size: .8rem;
+  font-weight: 600;
+}
+.gallery-toolbar input[type="date"],
+.gallery-toolbar select {
+  width: auto;
+  min-height: 2.25rem;
+  padding: .3rem .6rem;
+  border: 1px solid var(--line);
+  border-radius: .6rem;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: .84rem;
+  font-weight: 600;
+}
+.gallery-reset {
+  min-height: 2.25rem;
+  padding: .3rem .65rem;
+  font-size: .82rem;
+  color: var(--quiet);
+}
 #photos {
   position: relative;
   display: grid;

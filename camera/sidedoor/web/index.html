@@ -54,6 +54,24 @@
             <button id="photos-next" type="button" aria-label="Next photos" title="Scroll to older photos">Next</button>
           </div>
         </div>
+        <div id="photos-toolbar" class="gallery-toolbar" hidden>
+          <div id="photos-kinds" class="gallery-kinds" role="group" aria-label="Filter photos by capture type">
+            <button type="button" class="gallery-kind" data-kind="all" aria-pressed="true">All</button>
+            <button type="button" class="gallery-kind" data-kind="sunrise" aria-pressed="false"><span class="gallery-dot" aria-hidden="true"></span>Sunrise</button>
+            <button type="button" class="gallery-kind" data-kind="sunset" aria-pressed="false"><span class="gallery-dot" aria-hidden="true"></span>Sunset</button>
+            <button type="button" class="gallery-kind" data-kind="fixed" aria-pressed="false" hidden><span class="gallery-dot" aria-hidden="true"></span>Fixed time</button>
+            <button type="button" class="gallery-kind" data-kind="manual" aria-pressed="false"><span class="gallery-dot" aria-hidden="true"></span>Manual</button>
+          </div>
+          <div class="gallery-controls">
+            <label class="gallery-field"><span>From</span><input id="photos-from" type="date" aria-label="Show photos saved on or after date"></label>
+            <label class="gallery-field"><span>To</span><input id="photos-through" type="date" aria-label="Show photos saved on or before date"></label>
+            <select id="photos-sort" aria-label="Sort photos" title="Choose whether newer or older photos appear first">
+              <option value="new">Newest first</option>
+              <option value="old">Oldest first</option>
+            </select>
+            <button id="photos-reset" type="button" class="gallery-reset" hidden>Reset</button>
+          </div>
+        </div>
         <ul id="photos" class="photo-carousel"></ul>
       </section>
       <section id="timelapse" hidden></section>
