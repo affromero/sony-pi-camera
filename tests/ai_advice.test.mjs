@@ -10,6 +10,8 @@ const snapshot = {
     mode: 'A',
     iso: { current: '100', choices: ['100', '400'], readonly: false },
     shutterspeed: { current: '1/250', choices: ['1/125'], readonly: true },
+    exposurecompensation: { current: '-0.7', choices: ['-0.7', '0'], readonly: true },
+    exposuremetermode: { current: 'Highlight', choices: ['Multi', 'Highlight'], readonly: false },
   },
 };
 
@@ -21,19 +23,23 @@ test('analyzes the supplied frame against the goal and returns a writable choice
       assert.equal(image.mediaType, 'image/jpeg');
       assert.deepEqual(image.data, Buffer.from(snapshot.jpeg, 'base64'));
       yield { type: 'text', text: '{"assessment":"Dark shadows","suggestions":[' };
+      yield { type: 'text', text: '{"setting":"exposuremetermode","value":"Multi","reason":"Avoid highlight underexposure"},' };
       yield { type: 'text', text: '{"setting":"iso","value":"400","reason":"Hold shutter speed"}]}' };
     },
   };
   assert.deepEqual(await requestAdvice(snapshot, config, registry), {
     assessment: 'Dark shadows',
-    suggestions: [{ setting: 'iso', current: '100', suggested: '400', reason: 'Hold shutter speed' }],
+    suggestions: [
+      { setting: 'exposuremetermode', current: 'Highlight', suggested: 'Multi', reason: 'Avoid highlight underexposure' },
+      { setting: 'iso', current: '100', suggested: '400', reason: 'Hold shutter speed' },
+    ],
   });
 });
 
 test('rejects unsupported, readonly, unchanged and duplicate suggestions', async () => {
   for (const [setting, value, count] of [
     ['aperture', 'f/4', 1], ['iso', '1234', 1], ['iso', '100', 1], ['iso', '400', 2],
-    ['shutterspeed', '1/125', 1],
+    ['shutterspeed', '1/125', 1], ['exposurecompensation', '0', 1],
   ]) {
     const registry = {
       async *generate() {

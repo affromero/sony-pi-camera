@@ -14,6 +14,7 @@ def copy_repo_snapshot(dest: Path) -> None:
     shutil.copy2(ROOT / "README.md", dest / "README.md")
     for rel in (
         "camera/camera.py",
+        "camera/settings.py",
         "camera/sony-pi-camera@.service",
         "camera/rust_preview.py",
         "camera/rust-preview/Cargo.toml",

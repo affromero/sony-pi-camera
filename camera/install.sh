@@ -85,6 +85,7 @@ install -m 755 "$backend_binary" /opt/pi-camera/sony-pi-preview
 install -m 644 "$project_dir/camera.py" "$project_dir/camera.html" \
   "$project_dir/rust_preview.py" \
   "$project_dir/schedule.py" \
+  "$project_dir/settings.py" \
   "$project_dir/camera.js" "$project_dir/camera.css" \
   "$project_dir/sun-picker.js" \
   "$project_dir/publish-lan-name.sh" \

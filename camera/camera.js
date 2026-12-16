@@ -283,9 +283,35 @@ sleepPreview.onclick = () => {
   if (imageUrl) URL.revokeObjectURL(imageUrl);
   imageUrl = null;
 };
-const labels = {'iso':'ISO','shutterspeed':'Shutter speed','f-number':'Aperture','whitebalance':'White balance','focusmode':'Focus mode','exposurecompensation':'Exposure compensation','imagequality':'Image quality'};
-labels.sensorcrop = 'APS-C crop (1.5×)';
-labels.focusarea = 'Focus area';
+const labels = {
+  iso: 'ISO',
+  shutterspeed: 'Shutter speed',
+  'f-number': 'Aperture',
+  exposurecompensation: 'Exposure compensation',
+  exposuremetermode: 'Metering mode',
+  whitebalance: 'White balance',
+  colortemperature: 'Color temperature',
+  liveviewsettingeffect: 'Live view display',
+  focusmode: 'Focus mode',
+  focusarea: 'Focus area',
+  capturemode: 'Drive mode',
+  imagequality: 'Image quality',
+  imagesize: 'Image size',
+  aspectratio: 'Aspect ratio',
+  sensorcrop: 'APS-C crop (1.5×)',
+};
+const settingHints = {
+  exposurecompensation: 'Set on the camera’s physical exposure compensation dial.',
+  colortemperature: 'Available when White balance is set to Choose Color Temperature.',
+  liveviewsettingeffect: 'On simulates exposure in preview; Off keeps the preview bright.',
+  focusmode: 'On the camera, set Pre-AF to Off to keep the lens still during preview.',
+  sensorcrop: 'Set on camera under APS-C/Super 35mm. The 35mm prime has a fixed focal length.',
+};
+function formatSettingOption(name, value) {
+  if (name !== 'colortemperature') return value || 'Unavailable';
+  if (value === '0') return 'Inactive';
+  return value ? `${value} K` : 'Unavailable';
+}
 $('focus-target').onclick = async event => {
   if (operation || externalBusy || magnified) return;
   if (selecting) {
@@ -436,7 +462,7 @@ $('modal-delete').onclick = async () => { if (modalName && confirm(`Delete ${mod
 function controlledByMode(name, mode) {
   const value = mode.toLowerCase();
   const automatic = value.includes('auto') || value.includes('intelligent');
-  if (automatic && ['iso','shutterspeed','f-number','exposurecompensation'].includes(name)) return true;
+  if (automatic && ['iso','shutterspeed','f-number','exposurecompensation','exposuremetermode'].includes(name)) return true;
   if (['a','aperture priority'].includes(value) && name === 'shutterspeed') return true;
   if (['s','shutter priority'].includes(value) && name === 'f-number') return true;
   return ['p','program'].includes(value) && ['shutterspeed','f-number'].includes(name);
@@ -477,6 +503,7 @@ async function settings() {
               const {current} = await (await post('/api/setting', {name, value:requested})).json();
               select.value = current;
               select.dataset.confirmed = current;
+              await settings();
             } catch (error) {
               feedback.textContent = label + ' change failed. ' + error.message;
               if (name === 'focusmode' && requested !== 'Manual' && error.message.includes('reports Manual')) {
@@ -486,11 +513,9 @@ async function settings() {
           });
         });
         wrapper.append(select, feedback); $('settings').append(wrapper);
-        if (name === 'sensorcrop' || name === 'focusmode') {
+        if (settingHints[name]) {
           const hint = document.createElement('small');
-          hint.textContent = name === 'focusmode'
-            ? 'On the camera, set Pre-AF to Off to keep the lens still during preview.'
-            : 'Set on camera under APS-C/Super 35mm. The 35mm prime has a fixed focal length.';
+          hint.textContent = settingHints[name];
           wrapper.append(hint);
         }
       }
@@ -498,8 +523,8 @@ async function settings() {
       const choices = JSON.stringify([value.choices, available ? null : value.current]);
       if (select.dataset.choices !== choices) {
         select.replaceChildren();
-        if (!available) { const option = new Option(value.current || 'Unavailable', ''); option.disabled = true; select.add(option); }
-        for (const choice of value.choices) select.add(new Option(choice, choice));
+        if (!available) { const option = new Option(formatSettingOption(name, value.current), ''); option.disabled = true; select.add(option); }
+        for (const choice of value.choices) select.add(new Option(formatSettingOption(name, choice), choice));
         select.dataset.choices = choices;
       }
       select.value = available ? value.current : '';

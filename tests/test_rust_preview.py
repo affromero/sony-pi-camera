@@ -55,6 +55,37 @@ class RustPreviewTest(unittest.TestCase):
         self.assertEqual(worker.update_setting("iso", "100", approve), "100")
         self.assertEqual((self.root / "released").read_text(), "100")
 
+    def test_setting_write_unwraps_rust_custom_errors(self):
+        after_approval = self.start_worker(
+            "print('Current: A\\nEND\\nCurrent: Manual\\n'"
+            "'Choice: 0 Automatic\\nEND', flush=True)\n"
+            "sys.stdin.buffer.read(1)\n"
+            "sys.stderr.write('Error: Custom { kind: Other, "
+            'error: "Camera reports Manual after requesting Automatic" }\')\n'
+            "sys.exit(1)\n"
+        )
+        with self.assertRaises(RuntimeError) as failure:
+            after_approval.update_setting(
+                "focusmode", "Automatic", lambda _out: None
+            )
+        self.assertEqual(
+            str(failure.exception),
+            "Camera reports Manual after requesting Automatic",
+        )
+
+        before_approval = self.start_worker(
+            "sys.stderr.write('Error: Custom { kind: Other, "
+            'error: "USB session open failed (-53)" }\')\n'
+            "sys.exit(1)\n"
+        )
+        with self.assertRaises(RuntimeError) as early_failure:
+            before_approval.update_setting(
+                "focusmode", "Automatic", lambda _out: None
+            )
+        self.assertEqual(
+            str(early_failure.exception), "USB session open failed (-53)"
+        )
+
     def test_reuses_preview_session_and_releases_it_before_settings(self):
         worker = self.start_worker(
             "sequence = 0\n"
