@@ -23,11 +23,15 @@ Family members can open that same photo in their read-only viewer and download t
 
 Example setup for watching a backyard bird feeder and sharing photos with family. The scene and settings are simulated.
 
+Schedule daily captures by fixed time, sunrise/sunset offset, or an exact sun elevation angle using the interactive 3D sky dome. The Pi recalculates daily capture times offline from the camera's GPS coordinates and facing direction, and builds separate daily timelapse streams (`sunrise`, `sunset`, `sun`, and `all`).
+
+![Interactive 3D sun-angle schedule picker converting a sunrise rule to a fixed elevation angle](docs/sun-angle-schedule.gif)
+
 ## Why use this?
 
 Keep the lens and image quality of a dedicated camera while a Raspberry Pi handles capture, storage, and remote access.
 
-- **Make a timelapse.** Schedule photos of a growing plant, a backyard feeder, or a workshop project. Assemble the saved frames into a video.
+- **Make a solar-aligned timelapse.** Schedule shots at a consistent sun elevation angle year-round (or convert saved sunrise/sunset offsets in place) and review the assembled daily MP4 streams.
 - **Get AI advice before a shot.** Ask a vision model to inspect a preview and suggest settings for a goal like keeping birds sharp in changing light. [Set up AI advice](SETUP.md#optional-ai-advice-before-capture)
 - **Capture an event.** Run a detector on a separate machine, watch a bird feeder through the USB preview, and ask the Pi to take a full-resolution still when a bird lands. [Connect a computer vision worker](SETUP.md#connect-a-computer-vision-worker)
 
