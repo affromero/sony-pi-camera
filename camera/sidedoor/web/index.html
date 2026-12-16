@@ -72,7 +72,11 @@
             <button id="photos-reset" type="button" class="gallery-reset" hidden>Reset</button>
           </div>
         </div>
-        <ul id="photos" class="photo-carousel"></ul>
+        <div id="photos-shell" class="photos-carousel-shell">
+          <button id="photos-edge-prev" class="carousel-edge-btn carousel-edge-prev" type="button" aria-label="Scroll to newer photos" title="Scroll to newer photos" hidden>‹</button>
+          <ul id="photos" class="photo-carousel"></ul>
+          <button id="photos-edge-next" class="carousel-edge-btn carousel-edge-next" type="button" aria-label="Scroll to older photos" title="Scroll to older photos" hidden>›</button>
+        </div>
       </section>
       <section id="timelapse" hidden></section>
     </section>

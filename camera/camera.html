@@ -286,7 +286,11 @@
           <label>Through <input type="date" id="photo-through"></label>
           <label>Sort by <select id="photo-sort"><option value="new">Newest first</option><option value="old">Oldest first</option></select></label>
         </div>
-        <div id="photos" class="photos"></div>
+        <div id="photos-shell" class="photos-carousel-shell">
+          <button class="carousel-edge-btn carousel-edge-prev" type="button" id="photos-edge-prev" aria-label="Scroll to newer photos" title="Scroll to newer photos" hidden>‹</button>
+          <div id="photos" class="photos"></div>
+          <button class="carousel-edge-btn carousel-edge-next" type="button" id="photos-edge-next" aria-label="Scroll to older photos" title="Scroll to older photos" hidden>›</button>
+        </div>
         <p id="photos-message" role="status"></p>
       </section>
       <div id="timelapse-slot" data-sidedoor-only></div>
