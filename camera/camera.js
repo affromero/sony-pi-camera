@@ -513,7 +513,160 @@ async function settings() {
 }
 let library = [];
 let libraryRequest = 0;
+const thumbCache = new Map();
+const thumbPending = new Map();
+let thumbObserver = null;
 const stamp = new Intl.DateTimeFormat(undefined, {dateStyle:'medium', timeStyle:'medium'});
+function updateCarouselNav() {
+  const grid = $('photos');
+  const nav = $('photos-nav');
+  const prev = $('photos-prev');
+  const next = $('photos-next');
+  if (!grid || !nav || !prev || !next) return;
+  const maxScroll = Math.max(0, grid.scrollWidth - grid.clientWidth);
+  const hasOverflow = maxScroll > 2;
+  nav.hidden = !hasOverflow;
+  if (!hasOverflow) return;
+  prev.disabled = grid.scrollLeft <= 2;
+  next.disabled = grid.scrollLeft >= maxScroll - 2;
+}
+function scrollCarousel(direction) {
+  const grid = $('photos');
+  if (!grid) return;
+  grid.scrollBy({left: direction * Math.max(220, Math.floor(grid.clientWidth * 0.8))});
+}
+function attachDockCarousel(track, itemSelector) {
+  if (!track) return;
+  const maxScale = 1.28;
+  const maxLift = 8;
+  const radius = 260;
+  const reducedMotion = () => window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const state = new WeakMap();
+  let pointerX = null;
+  let rafId = 0;
+  function stepFrame() {
+    rafId = 0;
+    const list = [...track.querySelectorAll(itemSelector)];
+    if (!list.length) return;
+    const trackRect = track.getBoundingClientRect();
+    const metrics = list.map((node) => {
+      const current = state.get(node) || {scale: 1, dx: 0};
+      const width = node.offsetWidth || 170;
+      const center = trackRect.left + node.offsetLeft - track.scrollLeft + width / 2;
+      let targetScale = 1;
+      if (pointerX !== null && !reducedMotion()) {
+        const dist = Math.abs(pointerX - center);
+        if (dist < radius) {
+          const weight = 0.5 * (1 + Math.cos((Math.PI * dist) / radius));
+          targetScale = 1 + (maxScale - 1) * weight;
+        }
+      }
+      return {node, current, width, center, targetScale};
+    });
+    const extras = metrics.map((m) => (m.targetScale - 1) * m.width);
+    const totalExtra = extras.reduce((sum, val) => sum + val, 0);
+    let anchor = totalExtra / 2;
+    if (pointerX !== null && totalExtra > 0) {
+      let prefix = 0;
+      let matched = false;
+      for (let i = 0; i < metrics.length; i++) {
+        const half = metrics[i].width / 2;
+        if (pointerX <= metrics[i].center + half) {
+          const frac = Math.min(1, Math.max(0, (pointerX - (metrics[i].center - half)) / metrics[i].width));
+          anchor = prefix + extras[i] * frac;
+          matched = true;
+          break;
+        }
+        prefix += extras[i];
+      }
+      if (!matched) anchor = totalExtra;
+      const maxAnchor = track.scrollLeft + 16;
+      if (anchor > maxAnchor) anchor = maxAnchor;
+    }
+    let running = 0;
+    let activeIndex = -1;
+    let peakScale = 1.04;
+    let needsMore = false;
+    for (let i = 0; i < metrics.length; i++) {
+      const m = metrics[i];
+      const targetDx = totalExtra > 0 ? running + extras[i] / 2 - anchor : 0;
+      running += extras[i];
+      const nextScale = m.current.scale + (m.targetScale - m.current.scale) * 0.28;
+      const nextDx = m.current.dx + (targetDx - m.current.dx) * 0.28;
+      const settledScale = Math.abs(nextScale - m.targetScale) < 0.002 ? m.targetScale : nextScale;
+      const settledDx = Math.abs(nextDx - targetDx) < 0.15 ? targetDx : nextDx;
+      if (settledScale !== m.targetScale || settledDx !== targetDx) needsMore = true;
+      state.set(m.node, {scale: settledScale, dx: settledDx});
+      if (settledScale > peakScale) { peakScale = settledScale; activeIndex = i; }
+      const progress = (settledScale - 1) / (maxScale - 1);
+      if (settledScale <= 1.001 && Math.abs(settledDx) < 0.2) {
+        m.node.style.transform = '';
+        m.node.style.zIndex = '';
+      } else {
+        m.node.style.transform = `translate3d(${settledDx.toFixed(2)}px, ${(-progress * maxLift).toFixed(2)}px, 0) scale(${settledScale.toFixed(4)})`;
+        m.node.style.zIndex = String(Math.round(1 + progress * 20));
+      }
+    }
+    for (let i = 0; i < metrics.length; i++) {
+      if (i === activeIndex) metrics[i].node.dataset.dockActive = 'true';
+      else delete metrics[i].node.dataset.dockActive;
+    }
+    if (needsMore) rafId = requestAnimationFrame(stepFrame);
+  }
+  function schedule() { if (!rafId) rafId = requestAnimationFrame(stepFrame); }
+  track.addEventListener('pointermove', (event) => {
+    if (event.pointerType !== 'mouse' || reducedMotion()) return;
+    pointerX = event.clientX;
+    schedule();
+  });
+  track.addEventListener('pointerleave', () => { pointerX = null; schedule(); });
+  track.addEventListener('focusin', (event) => {
+    if (reducedMotion()) return;
+    const item = event.target.closest && event.target.closest(itemSelector);
+    if (!item || !track.contains(item)) return;
+    const rect = item.getBoundingClientRect();
+    pointerX = rect.left + rect.width / 2;
+    schedule();
+  });
+  track.addEventListener('focusout', (event) => {
+    if (!track.contains(event.relatedTarget)) { pointerX = null; schedule(); }
+  });
+  track.addEventListener('scroll', () => { if (pointerX !== null) schedule(); }, {passive: true});
+}
+if ($('photos-prev') && $('photos-next')) {
+  $('photos-prev').onclick = () => scrollCarousel(-1);
+  $('photos-next').onclick = () => scrollCarousel(1);
+  $('photos').addEventListener('scroll', updateCarouselNav, {passive: true});
+  window.addEventListener('resize', updateCarouselNav, {passive: true});
+  attachDockCarousel($('photos'), '.photo');
+}
+async function fetchLibraryThumb(name, key) {
+  const cached = thumbCache.get(key);
+  if (cached) return cached;
+  let pending = thumbPending.get(key);
+  if (!pending) {
+    pending = api(`/api/thumbnail/${encodeURIComponent(name)}`).then(r => r.blob()).then(blob => {
+      const url = URL.createObjectURL(blob);
+      thumbCache.set(key, url);
+      return url;
+    }).catch(() => null).finally(() => { thumbPending.delete(key); });
+    thumbPending.set(key, pending);
+  }
+  return pending;
+}
+function hydrateLibraryThumb(img) {
+  if (!img || img.dataset.loaded === '1') return;
+  const name = img.dataset.name;
+  const key = img.dataset.thumbKey;
+  if (!name || !key) return;
+  img.dataset.loaded = '1';
+  void fetchLibraryThumb(name, key).then(url => {
+    if (!url || !img.isConnected) return;
+    img.addEventListener('load', () => img.classList.add('loaded'), {once: true});
+    img.src = url;
+    if (img.complete && img.naturalWidth > 0) img.classList.add('loaded');
+  });
+}
 function renderPhotos() {
   const from = $('photo-from').value;
   const through = $('photo-through').value;
@@ -526,17 +679,37 @@ function renderPhotos() {
   const grid = $('photos');
   const signature = JSON.stringify(visible);
   $('photos-message').textContent = visible.length ? '' : library.length ? 'No photos in this date range.' : 'No photos yet.';
-  if (grid.dataset.signature === signature) return;
+  if ($('photos-count')) $('photos-count').textContent = visible.length ? `${visible.length} ${visible.length === 1 ? 'photo' : 'photos'}` : '';
+  if (grid.dataset.signature === signature) {
+    requestAnimationFrame(updateCarouselNav);
+    return;
+  }
   grid.dataset.signature = signature;
-  for (const img of grid.querySelectorAll('img[src]')) URL.revokeObjectURL(img.src);
+  const prevScroll = grid.scrollLeft;
+  const liveKeys = new Set(library.map(({name, saved, bytes}) => `${name}:${saved}:${bytes}`));
+  for (const [key, url] of thumbCache.entries()) {
+    if (!liveKeys.has(key)) { URL.revokeObjectURL(url); thumbCache.delete(key); }
+  }
+  if (thumbObserver) { thumbObserver.disconnect(); thumbObserver = null; }
+  if (typeof IntersectionObserver === 'function') {
+    thumbObserver = new IntersectionObserver((items) => {
+      for (const item of items) {
+        if (!item.isIntersecting) continue;
+        thumbObserver.unobserve(item.target);
+        hydrateLibraryThumb(item.target);
+      }
+    }, {root: grid, rootMargin: '0px 320px'});
+  }
   grid.replaceChildren();
   for (const {name, saved, bytes, scheduled} of visible) {
       const item = document.createElement('div'); item.className = 'photo';
-      const thumb = document.createElement('img'); thumb.alt = ''; thumb.loading = 'lazy';
-      api(`/api/thumbnail/${encodeURIComponent(name)}`).then(r => r.blob()).then(blob => { if (thumb.isConnected) thumb.src = URL.createObjectURL(blob); }).catch(() => { thumb.remove(); });
+      const thumbKey = `${name}:${saved}:${bytes}`;
+      const thumb = document.createElement('img'); thumb.alt = ''; thumb.decoding = 'async';
+      thumb.dataset.name = name; thumb.dataset.thumbKey = thumbKey;
+      thumb.addEventListener('error', () => thumb.remove(), {once: true});
       const view = document.createElement('button'); view.className = 'photo-view'; view.title = 'Open this photo at full resolution'; view.setAttribute('aria-label', `Open ${name} at full resolution`); view.append(thumb);
       view.onclick = () => openPhoto(name, bytes, saved);
-      const filename = document.createElement('div'); filename.className = 'photo-name'; filename.textContent = name.split('/').pop();
+      const filename = document.createElement('div'); filename.className = 'photo-name'; filename.textContent = name.split('/').pop(); filename.title = filename.textContent;
       const date = new Date(saved * 1000);
       const time = document.createElement('time'); time.dateTime = date.toISOString(); time.textContent = 'Saved ' + stamp.format(date);
       const download = document.createElement('button'); download.textContent = 'Download'; download.title = 'Download the original photo file'; download.onclick = () => downloadPhoto(name).catch(error => { $('status').textContent = error.message; });
@@ -551,7 +724,11 @@ function renderPhotos() {
         view.setAttribute('aria-label', `Open ${name} at full resolution. ${badge.textContent} capture.`);
       }
       item.append(view,filename,time,size,document.createElement('br'),download,remove); grid.append(item);
+      if (thumbCache.has(thumbKey) || !thumbObserver) hydrateLibraryThumb(thumb);
+      else thumbObserver.observe(thumb);
     }
+  grid.scrollLeft = Math.min(prevScroll, Math.max(0, grid.scrollWidth - grid.clientWidth));
+  requestAnimationFrame(updateCarouselNav);
 }
 async function photos() {
   const request = ++libraryRequest;

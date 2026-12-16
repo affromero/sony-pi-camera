@@ -343,14 +343,17 @@ export async function createViewer({
     const photoRoute = request.method === 'GET' && /^\/(thumbnail|photo|download)\/([^/?]+)$/.exec(path);
     const timelapseMedia = (request.method === 'GET' || request.method === 'HEAD') &&
       /^\/timelapse\/(sunrise|sunset|all)(?:\?v=[0-9a-f]{1,16})?$/.exec(path);
-    const timelapseExtra = request.method === 'GET' &&
-      /^\/timelapse\/(sunrise|sunset|all)\/(poster|download)(?:\?v=[0-9a-f]{1,16})?$/.exec(path);
+    const timelapsePoster = request.method === 'GET' &&
+      /^\/timelapse\/(sunrise|sunset|all)\/poster(?:\?v=[0-9a-f]{1,16})?$/.exec(path);
+    const timelapseDownload = request.method === 'GET' &&
+      /^\/timelapse\/(sunrise|sunset|all)\/download(?:\?fps=(0\.5|1|3|5|10))?$/.exec(path);
     if (guest && !(request.method === 'GET' && (
       ['/', '/viewer.css', '/viewer.js', '/timelapse.css', '/timelapse.js', '/request.js',
         '/session', '/photos', '/stream', '/timelapse'].includes(path) ||
       (!lan && path === '/passkey-client.js') ||
       photoRoute ||
-      timelapseExtra
+      timelapsePoster ||
+      timelapseDownload
     )) && !timelapseMedia && !(!lan && request.method === 'POST' && guestAccessPosts.has(accessAction)))
       return send(response, 404, { error: 'Not found.' });
     if (request.method === 'POST' && (request.headers.origin !== origin ||
@@ -493,13 +496,25 @@ export async function createViewer({
       if (status === 404 && !response.headersSent) send(response, 404, { error: 'Timelapse unavailable.' });
       return;
     }
-    if (timelapseExtra) {
+    if (timelapsePoster) {
       await authenticate(request, false);
-      const [, id, kind] = timelapseExtra;
-      const status = kind === 'poster'
-        ? (camera.timelapsePoster ? await camera.timelapsePoster(id, response) : 404)
-        : (camera.streamTimelapse ? await camera.streamTimelapse(id, request, response, { attachment: true }) : 404);
-      if (status === 404 && !response.headersSent) send(response, 404, { error: 'Timelapse unavailable.' });
+      const status = camera.timelapsePoster
+        ? await camera.timelapsePoster(timelapsePoster[1], response)
+        : 404;
+      if (status !== 200 && !response.headersSent) send(response, status, { error: 'Timelapse unavailable.' });
+      return;
+    }
+    if (timelapseDownload) {
+      await authenticate(request, false);
+      const status = camera.streamTimelapse
+        ? await camera.streamTimelapse(timelapseDownload[1], request, response, {
+          attachment: true,
+          fps: timelapseDownload[2] ?? null,
+        })
+        : 404;
+      if (status !== 200 && status !== 206 && !response.headersSent) {
+        send(response, status, { error: 'Timelapse unavailable.' });
+      }
       return;
     }
     if (photoRoute) {

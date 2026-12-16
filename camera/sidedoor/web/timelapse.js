@@ -2,6 +2,8 @@ const shortDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'num
 const frameStamp = new Intl.DateTimeFormat(undefined, {
   month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit',
 });
+const SPEED_FPS_OPTIONS = ['0.5', '1', '3', '5', '10'];
+const DEFAULT_FPS = '3';
 
 function formatBytes(bytes) {
   if (!bytes) return '';
@@ -32,7 +34,7 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     el('div', { className: 'timelapse-title' }, headingTitle, meta),
     tabs);
 
-  const video = el('video', { playsinline: '', preload: 'metadata', loop: '' });
+  const video = el('video', { playsinline: '', preload: 'auto', loop: '' });
   const stage = el('div', { className: 'timelapse-stage' }, video);
 
   const range = el('input', {
@@ -40,7 +42,7 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     type: 'range',
     min: '0',
     max: '0',
-    step: '0.01',
+    step: '1',
     value: '0',
     'aria-label': 'Timelapse timeline',
   });
@@ -65,12 +67,9 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     title: 'Step to the next frame',
     'aria-label': 'Next frame',
   });
-  const speedSelect = el('select', { 'aria-label': 'Playback speed', title: 'Playback speed' },
-    el('option', { value: '0.5', textContent: '0.5×' }),
-    el('option', { value: '1', textContent: '1×' }),
-    el('option', { value: '2', textContent: '2×' }),
-    el('option', { value: '4', textContent: '4×' }));
-  speedSelect.value = '1';
+  const speedSelect = el('select', { 'aria-label': 'Playback speed', title: 'Playback speed (frames per second)' },
+    ...SPEED_FPS_OPTIONS.map((fps) => el('option', { value: fps, textContent: `${fps} fps` })));
+  speedSelect.value = DEFAULT_FPS;
 
   const loopButton = el('button', {
     type: 'button',
@@ -105,45 +104,115 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
   let activeId = null;
   let loadedVersion = '';
   let scrubbing = false;
+  let pendingSeekFrame = null;
+  let seekingFrame = null;
   let requestSeq = 0;
 
   function activeStream() {
     return streams.find((item) => item.id === activeId) ?? streams[0] ?? null;
   }
 
-  function currentFrameIndex(stream) {
-    if (!stream || stream.frames <= 0) return 0;
-    const raw = Math.floor(video.currentTime * stream.fps + 1e-4);
-    return Math.min(stream.frames - 1, Math.max(0, raw));
+  function selectedFpsValue() {
+    return SPEED_FPS_OPTIONS.includes(speedSelect.value) ? speedSelect.value : DEFAULT_FPS;
   }
 
-  function updateReadout() {
-    const stream = activeStream();
-    if (!stream) return;
+  function clampFrame(stream, index) {
+    if (!stream || stream.frames <= 0) return 0;
+    const numeric = Number.isFinite(index) ? Math.round(index) : 0;
+    return Math.min(stream.frames - 1, Math.max(0, numeric));
+  }
+
+  function frameTime(stream, index) {
+    const clamped = clampFrame(stream, index);
+    const fps = stream.fps > 0 ? stream.fps : 4;
     const duration = Number.isFinite(video.duration) && video.duration > 0
       ? video.duration
       : stream.duration;
-    if (!scrubbing) {
-      range.max = String(duration || 0);
-      range.value = String(Math.min(duration || 0, video.currentTime || 0));
-    }
-    const index = currentFrameIndex(stream);
+    const maxTime = duration > 0 ? Math.max(0, duration - 0.01) : 0;
+    return Math.min(maxTime, (clamped + 0.05) / fps);
+  }
+
+  function currentFrameIndex(stream) {
+    if (!stream || stream.frames <= 0) return 0;
+    const fps = stream.fps > 0 ? stream.fps : 4;
+    const raw = Math.floor((video.currentTime || 0) * fps + 1e-4);
+    return Math.min(stream.frames - 1, Math.max(0, raw));
+  }
+
+  function renderCounter(stream, index) {
     const ts = stream.timestamps?.[index];
     const stampText = ts ? frameStamp.format(ts * 1000) : '';
     const countText = `${index + 1} / ${stream.frames}`;
     counter.textContent = stampText ? `${stampText} · ${countText}` : countText;
   }
 
+  function updateReadout(forcedIndex = null) {
+    const stream = activeStream();
+    if (!stream) return;
+    range.max = String(Math.max(0, stream.frames - 1));
+    let index;
+    if (forcedIndex !== null) {
+      index = clampFrame(stream, forcedIndex);
+      range.value = String(index);
+    } else if (scrubbing) {
+      index = clampFrame(stream, Number(range.value));
+    } else if (pendingSeekFrame !== null) {
+      index = clampFrame(stream, pendingSeekFrame);
+      range.value = String(index);
+    } else if (seekingFrame !== null && video.seeking) {
+      index = clampFrame(stream, seekingFrame);
+      range.value = String(index);
+    } else {
+      index = currentFrameIndex(stream);
+      range.value = String(index);
+    }
+    renderCounter(stream, index);
+  }
+
   function updatePlayButton() {
     playButton.textContent = video.paused ? 'Play' : 'Pause';
   }
 
-  function applySpeed() {
-    const rate = Number(speedSelect.value);
-    if (Number.isFinite(rate) && rate > 0) video.playbackRate = rate;
+  function updateDownloadLink(stream) {
+    if (!stream) return;
+    const fpsText = selectedFpsValue();
+    downloadLink.href = `/timelapse/${stream.id}/download?fps=${encodeURIComponent(fpsText)}`;
+    downloadLink.download = `timelapse-${stream.id}-${fpsText}fps.mp4`;
+    downloadLink.title = `Download this timelapse video at ${fpsText} fps`;
   }
 
-  function loadStream(stream, { force = false } = {}) {
+  function applySpeed() {
+    const stream = activeStream();
+    const nativeFps = stream?.fps > 0 ? stream.fps : 4;
+    const rate = Number(selectedFpsValue()) / nativeFps;
+    if (Number.isFinite(rate) && rate > 0) {
+      video.defaultPlaybackRate = rate;
+      video.playbackRate = rate;
+    }
+    updateDownloadLink(stream);
+  }
+
+  function clearPoster() {
+    if (video.hasAttribute('poster')) video.removeAttribute('poster');
+  }
+
+  function seekToFrame(index) {
+    const stream = activeStream();
+    if (!stream || stream.frames <= 0) return;
+    const target = clampFrame(stream, index);
+    clearPoster();
+    if (video.readyState >= 1) {
+      pendingSeekFrame = null;
+      seekingFrame = target;
+      video.currentTime = frameTime(stream, target);
+    } else {
+      pendingSeekFrame = target;
+      seekingFrame = target;
+    }
+    updateReadout(target);
+  }
+
+  function loadStream(stream, { force = false, preservePlayback = false } = {}) {
     if (!stream) return;
     const version = `${stream.id}:${stream.fingerprint}:${stream.bytes}`;
     const sizeText = formatBytes(stream.bytes);
@@ -156,8 +225,7 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
       sizeText,
     ].filter(Boolean);
     meta.textContent = pieces.join(' · ');
-    downloadLink.href = `/timelapse/${stream.id}/download`;
-    downloadLink.download = `timelapse-${stream.id}.mp4`;
+    updateDownloadLink(stream);
     status.textContent = '';
 
     for (const button of tabs.querySelectorAll('button')) {
@@ -165,19 +233,27 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     }
 
     if (!force && version === loadedVersion) {
+      applySpeed();
       updateReadout();
       return;
     }
+    const shouldResume = preservePlayback && !video.paused && !video.ended;
     loadedVersion = version;
+    scrubbing = false;
+    pendingSeekFrame = null;
+    seekingFrame = null;
     const cacheBust = stream.fingerprint ? `?v=${encodeURIComponent(stream.fingerprint.slice(0, 12))}` : '';
     video.pause();
     if (stream.poster) video.poster = `/timelapse/${stream.id}/poster${cacheBust}`;
-    else video.removeAttribute('poster');
+    else clearPoster();
     video.src = `/timelapse/${stream.id}${cacheBust}`;
     video.load();
     applySpeed();
     updatePlayButton();
-    updateReadout();
+    updateReadout(0);
+    if (shouldResume) {
+      void video.play().catch(() => {});
+    }
   }
 
   function renderTabs() {
@@ -192,7 +268,7 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
       button.onclick = () => {
         if (activeId === stream.id) return;
         activeId = stream.id;
-        loadStream(stream, { force: true });
+        loadStream(stream, { force: true, preservePlayback: true });
       };
       return button;
     }));
@@ -202,13 +278,12 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     const stream = activeStream();
     if (!stream || stream.frames <= 1) return;
     video.pause();
-    const next = Math.min(stream.frames - 1, Math.max(0, currentFrameIndex(stream) + delta));
-    const maxTime = Number.isFinite(video.duration) && video.duration > 0
-      ? Math.max(0, video.duration - 0.01)
-      : stream.duration;
-    video.currentTime = Math.min(maxTime, (next + 0.05) / stream.fps);
+    scrubbing = false;
+    const base = pendingSeekFrame !== null
+      ? pendingSeekFrame
+      : (seekingFrame !== null && video.seeking ? seekingFrame : currentFrameIndex(stream));
+    seekToFrame(base + delta);
     updatePlayButton();
-    updateReadout();
   }
 
   function togglePlay() {
@@ -239,26 +314,40 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
 
   range.addEventListener('input', () => {
     scrubbing = true;
-    video.currentTime = Number(range.value);
-    updateReadout();
+    seekToFrame(Number(range.value));
   });
   range.addEventListener('change', () => {
     scrubbing = false;
-    updateReadout();
+    seekToFrame(Number(range.value));
   });
 
   video.addEventListener('loadedmetadata', () => {
     applySpeed();
+    if (pendingSeekFrame !== null) {
+      const target = pendingSeekFrame;
+      pendingSeekFrame = null;
+      seekToFrame(target);
+      return;
+    }
+    updateReadout();
+  });
+  video.addEventListener('loadeddata', () => {
+    clearPoster();
     updateReadout();
   });
   video.addEventListener('play', () => {
+    clearPoster();
     applySpeed();
     updatePlayButton();
   });
   video.addEventListener('pause', updatePlayButton);
   video.addEventListener('ended', updatePlayButton);
-  video.addEventListener('timeupdate', updateReadout);
-  video.addEventListener('seeked', updateReadout);
+  video.addEventListener('timeupdate', () => updateReadout());
+  video.addEventListener('seeked', () => {
+    seekingFrame = null;
+    clearPoster();
+    updateReadout();
+  });
   video.addEventListener('error', () => {
     if (video.getAttribute('src')) {
       status.textContent = 'Timelapse video is unavailable right now.';
@@ -266,7 +355,7 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
   });
 
   section.addEventListener('keydown', (event) => {
-    if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return;
+    if (['INPUT', 'SELECT'].includes(event.target?.tagName)) return;
     if (event.key === ' ') {
       event.preventDefault();
       togglePlay();
@@ -311,6 +400,7 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
       if (!loadedVersion || (nextVersion !== loadedVersion && video.paused)) {
         loadStream(current);
       } else {
+        applySpeed();
         updateReadout();
       }
     }
@@ -325,9 +415,12 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     streams = [];
     activeId = null;
     loadedVersion = '';
+    scrubbing = false;
+    pendingSeekFrame = null;
+    seekingFrame = null;
     video.pause();
     video.removeAttribute('src');
-    video.removeAttribute('poster');
+    clearPoster();
     video.load();
     status.textContent = '';
     section.hidden = true;

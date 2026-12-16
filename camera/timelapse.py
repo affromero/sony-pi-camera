@@ -30,13 +30,14 @@ STREAM_DEFS: tuple[tuple[str, str], ...] = (
     ("sunset", "Sunset"),
     ("all", "All scheduled"),
 )
-THUMB_MAX_DIM = 480
-THUMB_QUALITY = 84
+THUMB_MAX_DIM = 360
+THUMB_QUALITY = 74
+THUMB_SPEC = f"{THUMB_MAX_DIM}x{THUMB_QUALITY}"
 DISPLAY_MAX_DIM = 2048
 DISPLAY_QUALITY = 86
 POSTER_MAX_DIM = 1280
 POSTER_QUALITY = 84
-MANIFEST_VERSION = 1
+MANIFEST_VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -130,18 +131,24 @@ def render_jpeg(
 
 
 def ensure_cached_image(
-    source: Path, target: Path, max_dim: int, quality: int
+    source: Path,
+    target: Path,
+    max_dim: int,
+    quality: int,
+    *,
+    force: bool = False,
 ) -> bool:
     src_stat = source.stat()
-    try:
-        dst_stat = target.stat()
-        if (
-            dst_stat.st_size > 0
-            and dst_stat.st_mtime_ns >= src_stat.st_mtime_ns
-        ):
-            return False
-    except FileNotFoundError:
-        pass
+    if not force:
+        try:
+            dst_stat = target.stat()
+            if (
+                dst_stat.st_size > 0
+                and dst_stat.st_mtime_ns >= src_stat.st_mtime_ns
+            ):
+                return False
+        except FileNotFoundError:
+            pass
     render_jpeg(source, target, max_dim, quality)
     return True
 
@@ -151,6 +158,13 @@ def sync_cache(records: list[PhotoRecord], cache_dir: Path) -> dict[str, Path]:
     display_dir = cache_dir / "display"
     thumbs_dir.mkdir(parents=True, exist_ok=True)
     display_dir.mkdir(parents=True, exist_ok=True)
+    spec_path = thumbs_dir / ".spec"
+    try:
+        force_thumbs = spec_path.read_text(encoding="utf-8").strip() != (
+            THUMB_SPEC
+        )
+    except OSError:
+        force_thumbs = True
     expected: set[str] = set()
     display_map: dict[str, Path] = {}
     for record in records:
@@ -162,7 +176,11 @@ def sync_cache(records: list[PhotoRecord], cache_dir: Path) -> dict[str, Path]:
         display_path = display_dir / key
         try:
             ensure_cached_image(
-                record.path, thumb_path, THUMB_MAX_DIM, THUMB_QUALITY
+                record.path,
+                thumb_path,
+                THUMB_MAX_DIM,
+                THUMB_QUALITY,
+                force=force_thumbs,
             )
             ensure_cached_image(
                 record.path, display_path, DISPLAY_MAX_DIM, DISPLAY_QUALITY
@@ -173,6 +191,8 @@ def sync_cache(records: list[PhotoRecord], cache_dir: Path) -> dict[str, Path]:
                 f"Skipping unreadable image {record.rel_posix}: {exc}",
                 file=sys.stderr,
             )
+    if force_thumbs:
+        spec_path.write_text(THUMB_SPEC + "\n", encoding="utf-8")
     for folder in (thumbs_dir, display_dir):
         for entry in folder.iterdir():
             if entry.name.startswith("."):
@@ -283,10 +303,14 @@ def encode_video(
             "1",
             "-bf",
             "0",
+            "-frames:v",
+            str(len(frame_paths)),
             "-fps_mode",
             "cfr",
             "-r",
             str(fps),
+            "-video_track_timescale",
+            "60000",
             "-movflags",
             "+faststart",
             "-an",
