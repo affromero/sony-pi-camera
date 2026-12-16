@@ -871,17 +871,45 @@ function ensureSunPicker() {
   });
   return sunPicker;
 }
-function syncSunPicker() {
-  if ($('schedule-sun').hidden) return;
-  const picker = ensureSunPicker();
-  if (!picker) return;
+function formatCoordinates(latitude, longitude) {
+  const latHem = latitude >= 0 ? 'N' : 'S';
+  const lonHem = longitude >= 0 ? 'E' : 'W';
+  return Math.abs(latitude).toFixed(4) + '° ' + latHem + ', ' +
+    Math.abs(longitude).toFixed(4) + '° ' + lonHem;
+}
+function syncLocationSummary() {
   const lat = $('schedule-latitude').valueAsNumber;
   const lon = $('schedule-longitude').valueAsNumber;
   const hasLocation = Number.isFinite(lat) && Number.isFinite(lon) &&
     Math.abs(lat) <= 90 && Math.abs(lon) <= 180;
   const facingRaw = $('schedule-facing').valueAsNumber;
   const facing = Number.isFinite(facingRaw) && facingRaw >= 0 && facingRaw <= 360
-    ? facingRaw : (savedSchedule?.facing ?? 90);
+    ? (Math.round(facingRaw * 10) / 10 % 360) : (savedSchedule?.facing ?? 90);
+  const compass = window.SunAnglePicker?.compassLabel(facing) ?? '';
+  const facingLabel = (compass ? compass + ' ' : '') + facing + '°';
+  const summary = $('schedule-location-summary');
+  if (summary) {
+    summary.textContent = hasLocation
+      ? 'Camera location · ' + formatCoordinates(lat, lon) + ' · ' + facingLabel
+      : 'Camera location · GPS not set';
+  }
+  const bar = $('sun-location-bar');
+  const text = $('sun-location-text');
+  const button = $('sun-edit-location');
+  if (bar && text && button) {
+    bar.dataset.missing = hasLocation ? 'false' : 'true';
+    text.textContent = hasLocation
+      ? 'GPS ' + formatCoordinates(lat, lon) + ' · Facing ' + facingLabel
+      : 'GPS not set (preview uses 40.0° N, 0.0° E). Set camera coordinates to track local sun.';
+    button.textContent = hasLocation ? 'Edit GPS' : 'Set GPS';
+  }
+  return {hasLocation, lat, lon, facing};
+}
+function syncSunPicker() {
+  const {hasLocation, lat, lon, facing} = syncLocationSummary();
+  if ($('schedule-sun').hidden) return;
+  const picker = ensureSunPicker();
+  if (!picker) return;
   const el = $('schedule-elevation').valueAsNumber;
   const savedSunRules = (savedSchedule?.solar ?? []).filter(rule => rule.event === 'sun');
   picker.update({
@@ -1188,6 +1216,12 @@ for (const button of document.querySelectorAll('[data-facing]')) {
     syncSunPicker();
   };
 }
+$('sun-edit-location').onclick = () => {
+  const details = document.querySelector('.schedule-location');
+  details.open = true;
+  details.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+  ($('schedule-latitude').value ? $('schedule-latitude') : $('schedule-address')).focus();
+};
 function scheduleEdited() {
   scheduleDirty = true;
   $('schedule-solar-preview').textContent = '';
@@ -1381,6 +1415,7 @@ function showSchedule(schedule) {
   if (schedule.location) placeLocationMarker(schedule.location.latitude, schedule.location.longitude);
   else locationMarker?.remove();
   $('schedule-time-label').textContent = 'Add a capture';
+  syncLocationSummary();
   syncScheduleTrigger();
   const rules = scheduleRules(schedule);
   $('schedule-times').replaceChildren(...rules.map(scheduleRow));

@@ -94,6 +94,9 @@ dialog{border:0;padding:0;border-radius:14px;width:min(1100px,calc(100vw - 32px)
 .schedule-facing-presets{display:inline-flex;gap:.3rem}
 .schedule-facing-presets button{min-width:2.2rem;padding:7px 9px;font-weight:600}
 .sun-picker:not([hidden]){display:grid;gap:.65rem;width:100%;max-width:34rem}
+.sun-location-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.45rem .65rem;padding:.5rem .7rem;border-radius:10px;background:#eef2f7;color:#1e293b;font-size:.82rem;font-variant-numeric:tabular-nums}
+.sun-location-bar[data-missing="true"]{background:#fef3c7;color:#78350f;border:1px solid #f59e0b}
+.sun-location-bar button{padding:5px 10px;font-size:12px;font-weight:600}
 .sun-stage{position:relative;border-radius:14px;overflow:hidden;background:#0f172a;border:1px solid #cbd5e1}
 #sun-dome{display:block;width:100%;aspect-ratio:16/10;touch-action:none;cursor:grab}
 .sun-stage-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.4rem;padding:.45rem .6rem;background:#0b1324;border-top:1px solid #23324a}
@@ -106,6 +109,7 @@ dialog{border:0;padding:0;border-radius:14px;width:min(1100px,calc(100vw - 32px)
 .sun-readout span{display:block;font-size:.74rem;color:#526071}
 .sun-readout strong{display:block;font-size:.9rem;color:#111827}
 .sun-reach{margin:0;font-size:.8rem;color:#475569;font-variant-numeric:tabular-nums}
+.sun-source{margin:0;font-size:.75rem;color:#64748b}
 .sun-presets{display:flex;flex-wrap:wrap;gap:.35rem}
 .sun-presets button{padding:6px 10px;font-size:12px}
 .sun-controls{display:grid;gap:.5rem}
