@@ -13,6 +13,9 @@ const photosCount = byId('photos-count');
 const photosNav = byId('photos-nav');
 const photosPrev = byId('photos-prev');
 const photosNext = byId('photos-next');
+const photosShell = byId('photos-shell');
+const photosEdgePrev = byId('photos-edge-prev');
+const photosEdgeNext = byId('photos-edge-next');
 const photosToolbar = byId('photos-toolbar');
 const photosKinds = byId('photos-kinds');
 const photosFrom = byId('photos-from');
@@ -100,38 +103,96 @@ function clearThumbnails() {
 }
 
 function updateCarouselNav() {
-  if (!photosNav || !photosPrev || !photosNext) return;
   const maxScroll = Math.max(0, photos.scrollWidth - photos.clientWidth);
   const hasOverflow = maxScroll > 2;
+  const canLeft = hasOverflow && photos.scrollLeft > 2;
+  const canRight = hasOverflow && photos.scrollLeft < maxScroll - 2;
+  if (photosShell) {
+    photosShell.dataset.scrollLeft = String(canLeft);
+    photosShell.dataset.scrollRight = String(canRight);
+  }
+  if (photosEdgePrev) photosEdgePrev.hidden = !canLeft;
+  if (photosEdgeNext) photosEdgeNext.hidden = !canRight;
+  if (!photosNav || !photosPrev || !photosNext) return;
   photosNav.hidden = !hasOverflow;
   if (!hasOverflow) return;
-  photosPrev.disabled = photos.scrollLeft <= 2;
-  photosNext.disabled = photos.scrollLeft >= maxScroll - 2;
+  photosPrev.disabled = !canLeft;
+  photosNext.disabled = !canRight;
 }
 
 function scrollCarousel(direction) {
+  photos.classList.remove('is-edge-scrolling');
   const step = Math.max(220, Math.floor(photos.clientWidth * 0.8));
   photos.scrollBy({ left: direction * step });
 }
 
-function attachDockCarousel(track, itemSelector) {
+function attachDockCarousel(track, itemSelector, shell = null) {
   const maxScale = 1.32;
   const maxLift = 8;
   const radius = 250;
   const reducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
   const state = new WeakMap();
   let pointerX = null;
+  let pointerActive = false;
   let rafId = 0;
+  let lastFrameTime = 0;
+  const surfaceEl = shell || track;
+
+  function stopEdgeScroll() {
+    track.classList.remove('is-edge-scrolling');
+    if (shell) delete shell.dataset.edgeHover;
+  }
 
   function items() {
     return [...track.querySelectorAll(itemSelector)].filter((node) => !node.classList.contains('gallery-empty'));
   }
 
-  function stepFrame() {
+  function stepFrame(now) {
     rafId = 0;
+    const dt = lastFrameTime ? Math.min(0.05, Math.max(0, (now - lastFrameTime) / 1000)) : 1 / 60;
+    lastFrameTime = now;
+    if (pointerActive && !surfaceEl.matches(':hover')) {
+      pointerX = null;
+      pointerActive = false;
+      stopEdgeScroll();
+    }
     const list = items();
-    if (!list.length) return;
+    if (!list.length) {
+      stopEdgeScroll();
+      return;
+    }
     const trackRect = track.getBoundingClientRect();
+    let edgeScrolling = false;
+    if (pointerActive && pointerX !== null && !reducedMotion()) {
+      const maxScroll = Math.max(0, track.scrollWidth - track.clientWidth);
+      const edgeZone = Math.min(120, Math.max(64, trackRect.width * 0.14));
+      const distLeft = pointerX - trackRect.left;
+      const distRight = trackRect.right - pointerX;
+      let edgeDir = 0;
+      let strength = 0;
+      if (distLeft >= 0 && distLeft < edgeZone && track.scrollLeft > 0) {
+        edgeDir = -1;
+        strength = (edgeZone - distLeft) / edgeZone;
+      } else if (distRight >= 0 && distRight < edgeZone && track.scrollLeft < maxScroll - 1) {
+        edgeDir = 1;
+        strength = (edgeZone - distRight) / edgeZone;
+      }
+      if (edgeDir !== 0 && maxScroll > 2) {
+        track.classList.add('is-edge-scrolling');
+        if (shell) shell.dataset.edgeHover = edgeDir < 0 ? 'left' : 'right';
+        const speed = 170 + 510 * strength * strength;
+        const nextLeft = Math.max(0, Math.min(maxScroll, track.scrollLeft + edgeDir * speed * dt));
+        if (Math.abs(nextLeft - track.scrollLeft) > 0.1) {
+          track.scrollLeft = nextLeft;
+          edgeScrolling = true;
+          updateCarouselNav();
+        }
+      } else {
+        stopEdgeScroll();
+      }
+    } else {
+      stopEdgeScroll();
+    }
     const metrics = list.map((node) => {
       const current = state.get(node) ?? { scale: 1, dx: 0 };
       const width = node.offsetWidth || 160;
@@ -171,7 +232,7 @@ function attachDockCarousel(track, itemSelector) {
     let running = 0;
     let activeIndex = -1;
     let peakScale = 1.04;
-    let needsMore = false;
+    let needsMore = edgeScrolling;
     for (let i = 0; i < metrics.length; i++) {
       const m = metrics[i];
       const targetDx = totalExtra > 0 ? running + extras[i] / 2 - anchor : 0;
@@ -201,52 +262,57 @@ function attachDockCarousel(track, itemSelector) {
       else delete metrics[i].node.dataset.dockActive;
     }
     if (needsMore) rafId = requestAnimationFrame(stepFrame);
+    else lastFrameTime = 0;
   }
 
   function schedule() {
     if (!rafId) rafId = requestAnimationFrame(stepFrame);
   }
 
-  track.addEventListener('pointermove', (event) => {
+  function resetPointer() {
+    pointerX = null;
+    pointerActive = false;
+    stopEdgeScroll();
+    schedule();
+  }
+
+  surfaceEl.addEventListener('pointermove', (event) => {
     if (event.pointerType !== 'mouse' || reducedMotion()) return;
     pointerX = event.clientX;
+    pointerActive = true;
     schedule();
   });
-  track.addEventListener('pointerleave', () => {
-    pointerX = null;
-    schedule();
-  });
+  surfaceEl.addEventListener('pointerleave', resetPointer);
+  surfaceEl.addEventListener('pointercancel', resetPointer);
+  window.addEventListener('blur', resetPointer);
   track.addEventListener('focusin', (event) => {
-    if (reducedMotion()) return;
+    if (reducedMotion() || !event.target.matches?.(':focus-visible')) return;
     const item = event.target.closest?.(itemSelector);
     if (!item || !track.contains(item)) return;
     const rect = item.getBoundingClientRect();
     pointerX = rect.left + rect.width / 2;
+    pointerActive = false;
     schedule();
   });
   track.addEventListener('focusout', (event) => {
-    if (!track.contains(event.relatedTarget)) {
-      pointerX = null;
-      schedule();
-    }
+    if (!track.contains(event.relatedTarget)) resetPointer();
   });
   track.addEventListener('scroll', () => {
     if (pointerX !== null) schedule();
   }, { passive: true });
 
   return {
-    reset() {
-      pointerX = null;
-      schedule();
-    },
+    reset: resetPointer,
   };
 }
 
-const photoDock = attachDockCarousel(photos, 'li');
+const photoDock = attachDockCarousel(photos, 'li', photosShell);
 
 if (photosPrev && photosNext) {
   photosPrev.addEventListener('click', () => scrollCarousel(-1));
   photosNext.addEventListener('click', () => scrollCarousel(1));
+  photosEdgePrev?.addEventListener('click', () => scrollCarousel(-1));
+  photosEdgeNext?.addEventListener('click', () => scrollCarousel(1));
   photos.addEventListener('scroll', updateCarouselNav, { passive: true });
   window.addEventListener('resize', updateCarouselNav, { passive: true });
 }

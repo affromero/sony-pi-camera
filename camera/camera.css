@@ -1287,28 +1287,135 @@ aside {
   font-size: 13px;
 }
 
+.photos-carousel-shell {
+  position: relative;
+  border: 1px solid var(--line-subtle);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  overflow: hidden;
+}
+
+.photos-carousel-shell::before,
+.photos-carousel-shell::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 12px;
+  width: 64px;
+  pointer-events: none;
+  z-index: 25;
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+
+.photos-carousel-shell::before {
+  left: 0;
+  background: linear-gradient(to right, var(--surface-subtle) 18%, transparent);
+}
+
+.photos-carousel-shell::after {
+  right: 0;
+  background: linear-gradient(to left, var(--surface-subtle) 18%, transparent);
+}
+
+.photos-carousel-shell[data-scroll-left="true"]::before {
+  opacity: 1;
+}
+
+.photos-carousel-shell[data-scroll-right="true"]::after {
+  opacity: 1;
+}
+
+.carousel-edge-btn {
+  position: absolute;
+  top: calc(50% + 12px);
+  transform: translateY(-50%);
+  z-index: 30;
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  padding: 0 0 2px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.24);
+  transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease, opacity 140ms ease;
+}
+
+.carousel-edge-prev {
+  left: 10px;
+}
+
+.carousel-edge-next {
+  right: 10px;
+}
+
+.carousel-edge-btn:hover,
+.photos-carousel-shell[data-edge-hover="left"] .carousel-edge-prev,
+.photos-carousel-shell[data-edge-hover="right"] .carousel-edge-next {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
 .photos {
   position: relative;
   display: grid;
   grid-auto-flow: column;
   grid-template-columns: none;
   grid-auto-columns: clamp(10.5rem, 16vw, 12.5rem);
-  align-items: end;
+  align-items: stretch;
   gap: 14px;
   overflow-x: auto;
+  overflow-y: hidden;
   overscroll-behavior-x: contain;
   scroll-snap-type: x proximity;
   scroll-behavior: smooth;
-  padding: 4.5rem 2rem 1rem;
-  scroll-padding-inline: 2rem;
-  border: 1px solid var(--line-subtle);
-  border-radius: 10px;
-  background: var(--surface-subtle);
-  scrollbar-width: thin;
+  padding: 4.5rem 2.75rem 1rem;
+  scroll-padding-inline: 2.75rem;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .photos {
+    scrollbar-width: thin;
+    scrollbar-color: var(--line) transparent;
+  }
+}
+
+.photos.is-edge-scrolling {
+  scroll-behavior: auto;
+  scroll-snap-type: none;
+}
+
+.photos::-webkit-scrollbar {
+  height: 10px;
+}
+
+.photos::-webkit-scrollbar-track {
+  background: var(--line-subtle);
+  border-radius: 999px;
+  margin: 0 16px;
+}
+
+.photos::-webkit-scrollbar-thumb {
+  background: var(--muted);
+  border-radius: 999px;
+  border: 2px solid var(--surface-subtle);
+}
+
+.photos::-webkit-scrollbar-thumb:hover {
+  background: var(--ink);
 }
 
 .photo {
   min-width: 0;
+  display: flex;
+  flex-direction: column;
   scroll-snap-align: start;
   background: var(--surface);
   border: 1px solid var(--line-subtle);
@@ -1368,14 +1475,28 @@ aside {
   display: block;
   margin-top: 3px;
   color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .photo small {
+  display: block;
+  margin-top: 2px;
   color: var(--muted);
+  white-space: nowrap;
 }
 
-.photo button {
-  margin: 8px 10px 0 0;
+.photo-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: auto;
+  padding-top: 8px;
+}
+
+.photo .photo-card-actions button {
+  margin: 0;
   border: 0;
   background: none;
   padding: 0;
@@ -1385,7 +1506,7 @@ aside {
   cursor: pointer;
 }
 
-.photo button.delete {
+.photo .photo-card-actions button.delete {
   color: var(--danger);
 }
 
@@ -1677,11 +1798,19 @@ dialog::backdrop {
 
   .photos {
     grid-auto-columns: min(68vw, 13rem);
-    padding: 1.15rem 0.9rem 0.85rem;
+    padding: 1.15rem 1.25rem 0.85rem;
+    scroll-padding-inline: 1.25rem;
+  }
+
+  .carousel-edge-btn {
+    top: 50%;
+    width: 32px;
+    height: 32px;
+    font-size: 19px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .photos { scroll-behavior: auto; }
-  .photo, .photo img, .console-tab, .shutter, .secondary, .primary { transition: none; }
+  .photo, .photo img, .console-tab, .shutter, .secondary, .primary, .carousel-edge-btn, .photos-carousel-shell::before, .photos-carousel-shell::after { transition: none; }
 }
