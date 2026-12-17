@@ -464,7 +464,8 @@ function photoStem(name) {
 const sunClockFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 function describeSunCapture(date) {
   const hour = date.getHours() + date.getMinutes() / 60;
-  const posPercent = Math.max(7, Math.min(93, ((hour - 5.5) / 13) * 86 + 7));
+  // Visible diagonal segment of the 108px corner ribbon spans ~28% to 72%.
+  const posPercent = Math.max(28, Math.min(72, ((hour - 5.5) / 13) * 44 + 28));
   const clock = sunClockFormat.format(date);
   if (hour < 5.5 || hour >= 20.0) {
     return { posPercent, clock, phase: 'Night', bg: 'linear-gradient(90deg, #0d152a, #1d2c52)', glow: 'rgba(186, 214, 255, 0.72)' };
@@ -1316,20 +1317,10 @@ function renderPhotos({ resetScroll = false } = {}) {
         badge.style.setProperty('--sun-bg', sunInfo.bg);
         badge.style.setProperty('--sun-glow', sunInfo.glow);
         badge.title = `Sun angle capture at ${sunInfo.clock} · ${sunInfo.phase}`;
-        const track = document.createElement('span');
-        track.className = 'sun-track';
-        track.setAttribute('aria-hidden', 'true');
         const orb = document.createElement('span');
         orb.className = 'sun-orb';
-        track.append(orb);
-        const metaRow = document.createElement('span');
-        metaRow.className = 'sun-meta';
-        const labelSpan = document.createElement('span');
-        labelSpan.textContent = 'Sun angle';
-        const clockSpan = document.createElement('span');
-        clockSpan.textContent = sunInfo.clock;
-        metaRow.append(labelSpan, clockSpan);
-        badge.append(track, metaRow);
+        orb.setAttribute('aria-hidden', 'true');
+        badge.append(orb, 'Sun angle');
         link.title = `Open photo (${sunInfo.phase} · ${sunInfo.clock})`;
       } else {
         badge.textContent = {sunrise:'Sunrise', sunset:'Sunset', sun:'Sun angle', fixed:'Fixed time'}[scheduled] || 'Scheduled';
