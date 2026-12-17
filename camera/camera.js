@@ -33,11 +33,14 @@ let previewRequest;
 let previewAsleep = false;
 let previewDelay = frameInterval;
 let imageUrl;
-let modalUrl;
+let modalSdUrl;
+let modalHdUrl;
 let modalDepthUrl;
 let modalName;
-let modalViewMode = 'preview';
-let modalPhotoBlob = null;
+let modalViewMode = 'sd';
+let modalLastPhotoMode = 'sd';
+let modalSdBlob = null;
+let modalHdBlob = null;
 let modalDepthRequest = null;
 const depthJetCache = new Map();
 const overview = document.createElement('canvas');
@@ -377,7 +380,12 @@ function rasterMime(name, headerType) {
   return 'image/jpeg';
 }
 function storePhotoCache(cacheKey, blob, full) {
-  const entry = {blob, full, expires: Date.now() + photoCacheLifetime};
+  const existing = photoCache.get(cacheKey);
+  const entry = {
+    sdBlob: full ? (existing?.sdBlob ?? null) : blob,
+    hdBlob: full ? blob : (existing?.hdBlob ?? null),
+    expires: Date.now() + photoCacheLifetime,
+  };
   photoCache.delete(cacheKey);
   photoCache.set(cacheKey, entry);
   if (photoCache.size > 4) photoCache.delete(photoCache.keys().next().value);
@@ -433,7 +441,7 @@ async function renderJetDepthBlob(depthImg) {
     data[i + 3] = 255;
   }
   ctx.putImageData(frame, 0, 0);
-  const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.95));
   return { blob, width, height };
 }
 function storeDepthJetCache(cacheKey, entry) {
@@ -452,6 +460,21 @@ function triggerBlobDownload(blob, filename) {
   link.download = filename;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+function setModalSdState(state, title = '') {
+  const button = $('modal-sd');
+  if (!button) return;
+  if (state === 'hidden') {
+    button.hidden = true;
+    button.dataset.state = '';
+    button.disabled = true;
+    return;
+  }
+  button.hidden = false;
+  button.dataset.state = state;
+  button.disabled = false;
+  button.setAttribute('aria-pressed', String(state === 'active'));
+  button.title = title;
 }
 function setModalHdState(state, label = 'HD', title = '') {
   const button = $('modal-hd');
@@ -502,33 +525,106 @@ function updateModalDownloadTooltip() {
     return;
   }
   if (modalViewMode === 'depth' && modalPhotoMeta.depthDims) {
-    btn.title = `Download the Jet colormap depth map currently shown (${modalPhotoMeta.depthDims}, PNG)`;
+    btn.title = `Download the Jet colormap depth map currently shown (${modalPhotoMeta.depthDims}, JPEG)`;
   } else if (modalViewMode === 'hd') {
-    btn.title = `Download the full-resolution original photo currently shown (${modalPhotoMeta.fullDims || modalPhotoMeta.dims}, ${fileSize(modalPhotoMeta.bytes)})`;
+    btn.title = `Download the full-resolution original photo currently shown (${modalPhotoMeta.fullDims || modalPhotoMeta.sdDims}, ${fileSize(modalPhotoMeta.bytes)})`;
   } else {
-    btn.title = `Download the preview image currently shown (${modalPhotoMeta.dims}). Click HD first to download the full-resolution original.`;
+    btn.title = `Download the SD preview image currently shown (${modalPhotoMeta.sdDims}). Click HD first to download the full-resolution original.`;
   }
 }
-function showPhotoViewMode() {
-  if (!modalPhotoMeta || !modalUrl) return;
-  const img = $('modal-photo');
-  const legend = $('modal-depth-legend');
-  if (legend) legend.hidden = true;
-  img.src = modalUrl;
-  modalViewMode = modalPhotoMeta.isFullOriginal ? 'hd' : 'preview';
-  const activeDims = modalPhotoMeta.isFullOriginal ? (modalPhotoMeta.fullDims || modalPhotoMeta.dims) : modalPhotoMeta.dims;
-  $('modal-name').textContent = `${modalPhotoMeta.title} · ${activeDims} · ${modalPhotoMeta.isFullOriginal ? 'Original' : 'Preview'}`;
-  if (modalPhotoMeta.isFullOriginal) {
-    setModalHdState('ready', 'HD', `Showing full-resolution original (${activeDims})`);
+function syncModalViewButtons() {
+  if (!modalPhotoMeta) return;
+  if (modalPhotoMeta.hasSdOption) {
+    setModalSdState(
+      modalViewMode === 'sd' ? 'active' : 'available',
+      modalViewMode === 'sd'
+        ? `Showing fast SD preview (${modalPhotoMeta.sdDims})`
+        : `Switch back to fast SD preview${modalPhotoMeta.sdDims ? ` (${modalPhotoMeta.sdDims})` : ''}`,
+    );
   } else {
-    setModalHdState('available', 'HD', `Load full-resolution original (${fileSize(modalPhotoMeta.bytes)}) with 3s depth reveal`);
+    setModalSdState('hidden');
+  }
+  if (modalPhotoMeta.hasHdOption) {
+    if (modalPhotoMeta.isFullOriginal) {
+      setModalHdState(
+        'ready',
+        'HD',
+        modalViewMode === 'hd'
+          ? `Showing full-resolution original (${modalPhotoMeta.fullDims})`
+          : `Switch to full-resolution original (${modalPhotoMeta.fullDims})`,
+      );
+    } else {
+      setModalHdState('available', 'HD', `Load full-resolution original (${fileSize(modalPhotoMeta.bytes)}) with 3s depth reveal`);
+    }
+  } else {
+    setModalHdState('hidden');
   }
   if (modalPhotoMeta.depthUnavailable) {
     setModalDepthState('unavailable', 'Depth', 'Depth map is not available for this photo yet');
-  } else {
+  } else if (modalViewMode === 'depth') {
+    setModalDepthState('active', 'Depth', 'Return to photo view');
+  } else if (modalPhotoMeta.hasHdOption) {
     setModalDepthState('available', 'Depth', 'Visualize Apple Depth Pro 2 depth map with Jet colormap');
+  } else {
+    setModalDepthState('hidden');
   }
   updateModalDownloadTooltip();
+}
+async function showSdView() {
+  if (!modalPhotoMeta || !modalPhotoMeta.hasSdOption) return;
+  cancelHdSplash();
+  modalDepthRequest?.abort();
+  modalDepthRequest = null;
+  if (!modalSdUrl) {
+    const { name, encoded, cacheKey } = modalPhotoMeta;
+    try {
+      const response = await api(`/api/photos/${encoded}?display=1`);
+      const blob = await response.blob();
+      if (!$('photo-dialog').open || modalName !== name) return;
+      modalSdBlob = blob;
+      modalSdUrl = URL.createObjectURL(blob);
+      storePhotoCache(cacheKey, blob, false);
+      const probe = new Image();
+      probe.src = modalSdUrl;
+      await probe.decode();
+      if (!$('photo-dialog').open || modalName !== name) return;
+      modalPhotoMeta.sdDims = `${probe.naturalWidth} × ${probe.naturalHeight}`;
+    } catch {
+      return;
+    }
+  }
+  const legend = $('modal-depth-legend');
+  if (legend) legend.hidden = true;
+  $('modal-photo').src = modalSdUrl;
+  modalViewMode = 'sd';
+  modalLastPhotoMode = 'sd';
+  $('modal-name').textContent = `${modalPhotoMeta.title} · ${modalPhotoMeta.sdDims} · SD`;
+  syncModalViewButtons();
+}
+function showHdView() {
+  if (!modalPhotoMeta || !modalHdUrl) return;
+  cancelHdSplash();
+  modalDepthRequest?.abort();
+  modalDepthRequest = null;
+  const legend = $('modal-depth-legend');
+  if (legend) legend.hidden = true;
+  $('modal-photo').src = modalHdUrl;
+  modalViewMode = 'hd';
+  modalLastPhotoMode = 'hd';
+  $('modal-name').textContent = `${modalPhotoMeta.title} · ${modalPhotoMeta.fullDims} · Original`;
+  syncModalViewButtons();
+}
+function showPhotoViewMode() {
+  if (!modalPhotoMeta) return;
+  if (modalLastPhotoMode === 'hd' && modalHdUrl) {
+    showHdView();
+    return;
+  }
+  if (modalSdUrl || modalPhotoMeta.hasSdOption) {
+    void showSdView();
+    return;
+  }
+  if (modalHdUrl) showHdView();
 }
 async function toggleDepthView() {
   if (!modalPhotoMeta || modalDepthRequest) return;
@@ -548,7 +644,7 @@ async function toggleDepthView() {
       if (request.signal.aborted || !$('photo-dialog').open || modalName !== name) return;
       if (!depthImg) {
         modalPhotoMeta.depthUnavailable = true;
-        setModalDepthState('unavailable', 'Depth', 'Depth map is not available for this photo yet');
+        syncModalViewButtons();
         return;
       }
       jet = await renderJetDepthBlob(depthImg);
@@ -565,13 +661,7 @@ async function toggleDepthView() {
     const legend = $('modal-depth-legend');
     if (legend) legend.hidden = false;
     $('modal-name').textContent = `${title} · ${modalPhotoMeta.depthDims} · Depth (Jet)`;
-    setModalDepthState('active', 'Depth', 'Return to photo view');
-    if (modalPhotoMeta.isFullOriginal) {
-      setModalHdState('ready', 'HD', 'Return to full-resolution original photo');
-    } else {
-      setModalHdState('available', 'HD', `Load full-resolution original (${fileSize(modalPhotoMeta.bytes)}) with 3s depth reveal`);
-    }
-    updateModalDownloadTooltip();
+    syncModalViewButtons();
   } catch {
     if (!request.signal.aborted && $('photo-dialog').open && modalName === name) {
       setModalDepthState('available', 'Depth', 'Retry loading depth map visualization');
@@ -892,13 +982,14 @@ async function fetchDepthImage(encoded, signal) {
 }
 async function loadOriginalPhoto() {
   if (!modalPhotoMeta || hdRequest) return;
-  if (modalViewMode === 'depth') {
-    showPhotoViewMode();
-    if (modalPhotoMeta.isFullOriginal) return;
-  } else if (modalPhotoMeta.isFullOriginal) {
+  if (modalHdUrl) {
+    showHdView();
     return;
   }
-  const {name, bytes, encoded, title, cacheKey, dims} = modalPhotoMeta;
+  if (modalViewMode === 'depth' && modalSdUrl) {
+    await showSdView();
+  }
+  const {name, bytes, encoded, title, cacheKey, sdDims} = modalPhotoMeta;
   const request = new AbortController();
   hdRequest = request;
   setModalHdState('loading', 'HD 0%', 'Loading full-resolution original…');
@@ -955,31 +1046,27 @@ async function loadOriginalPhoto() {
         return;
       }
     }
-    const previousUrl = modalUrl;
-    modalUrl = upgradedUrl;
-    modalPhotoBlob = fullBlob;
+    if (modalHdUrl) URL.revokeObjectURL(modalHdUrl);
+    modalHdUrl = upgradedUrl;
+    modalHdBlob = fullBlob;
     modalViewMode = 'hd';
+    modalLastPhotoMode = 'hd';
     modalPhotoMeta.isFullOriginal = true;
     modalPhotoMeta.fullDims = `${upgraded.naturalWidth} × ${upgraded.naturalHeight}`;
     const legend = $('modal-depth-legend');
     if (legend) legend.hidden = true;
     img.src = upgradedUrl;
-    if (previousUrl) URL.revokeObjectURL(previousUrl);
     if (wasZoomed) {
       viewport.scrollLeft = centerX * upgraded.naturalWidth - viewport.clientWidth / 2;
       viewport.scrollTop = centerY * upgraded.naturalHeight - viewport.clientHeight / 2;
     }
     storePhotoCache(cacheKey, fullBlob, true);
     $('modal-name').textContent = `${title} · ${modalPhotoMeta.fullDims} · Original`;
-    setModalHdState('ready', 'HD', `Showing full-resolution original (${modalPhotoMeta.fullDims})`);
-    if (!modalPhotoMeta.depthUnavailable) {
-      setModalDepthState('available', 'Depth', 'Visualize Apple Depth Pro 2 depth map with Jet colormap');
-    }
-    updateModalDownloadTooltip();
+    syncModalViewButtons();
   } catch {
     if (!request.signal.aborted && $('photo-dialog').open && modalName === name) {
       setModalHdState('available', 'HD', `Retry loading full-resolution original (${fileSize(bytes)})`);
-      $('modal-name').textContent = `${title} · ${dims} · Preview`;
+      $('modal-name').textContent = `${title} · ${sdDims} · SD`;
     }
   } finally {
     if (hdRequest === request) hdRequest = null;
@@ -997,8 +1084,11 @@ async function openPhoto(name, bytes, saved) {
   modalDepthRequest?.abort();
   modalDepthRequest = null;
   modalPhotoMeta = null;
-  modalPhotoBlob = null;
-  modalViewMode = 'preview';
+  modalSdBlob = null;
+  modalHdBlob = null;
+  modalViewMode = 'sd';
+  modalLastPhotoMode = 'sd';
+  setModalSdState('hidden');
   setModalHdState('hidden');
   setModalDepthState('hidden');
   const legend = $('modal-depth-legend');
@@ -1012,8 +1102,10 @@ async function openPhoto(name, bytes, saved) {
   $('modal-status').hidden = true;
   $('photo-loading').hidden = false;
   photoProgress(0, bytes);
-  if (modalUrl) URL.revokeObjectURL(modalUrl);
-  modalUrl = null;
+  if (modalSdUrl) URL.revokeObjectURL(modalSdUrl);
+  modalSdUrl = null;
+  if (modalHdUrl) URL.revokeObjectURL(modalHdUrl);
+  modalHdUrl = null;
   if (modalDepthUrl) URL.revokeObjectURL(modalDepthUrl);
   modalDepthUrl = null;
   $('modal-photo').removeAttribute('src');
@@ -1025,8 +1117,8 @@ async function openPhoto(name, bytes, saved) {
   try {
     const cached = photoCache.get(cacheKey);
     const validCache = cached?.expires > Date.now() ? cached : undefined;
-    let blob = validCache?.blob;
-    let isFullOriginal = Boolean(validCache?.full);
+    let blob = validCache?.hdBlob || validCache?.sdBlob;
+    let isFullOriginal = Boolean(validCache?.hdBlob);
     const cacheHit = Boolean(blob);
     if (!blob) {
       const response = await api(display ? `/api/photos/${encoded}?display=1` : `/api/thumbnail/${encoded}`, {signal:request.signal});
@@ -1035,61 +1127,53 @@ async function openPhoto(name, bytes, saved) {
       isFullOriginal = !display || !sidedoor;
     }
     $('photo-loading').hidden = cacheHit;
-    modalUrl = URL.createObjectURL(blob);
+    const objectUrl = URL.createObjectURL(blob);
+    if (isFullOriginal) {
+      modalHdUrl = objectUrl;
+      modalHdBlob = blob;
+      if (validCache?.sdBlob) {
+        modalSdBlob = validCache.sdBlob;
+        modalSdUrl = URL.createObjectURL(validCache.sdBlob);
+      }
+    } else {
+      modalSdUrl = objectUrl;
+      modalSdBlob = blob;
+    }
     await new Promise((resolve, reject) => {
       const signal = request.signal;
       img.addEventListener('load', resolve, {once:true, signal});
       img.addEventListener('error', reject, {once:true, signal});
       signal.addEventListener('abort', resolve, {once:true});
-      img.src = modalUrl;
+      img.src = objectUrl;
     });
     if (request.signal.aborted || !$('photo-dialog').open) return;
     if (!cacheHit) storePhotoCache(cacheKey, blob, isFullOriginal);
     $('photo-loading').hidden = true;
     const dims = `${img.naturalWidth} × ${img.naturalHeight}`;
-    const canUpgrade = display && sidedoor && !isFullOriginal;
-    modalPhotoBlob = blob;
-    modalViewMode = canUpgrade ? 'preview' : 'hd';
+    const hasSdOption = display && sidedoor;
+    const hasHdOption = display && sidedoor;
+    modalViewMode = isFullOriginal ? 'hd' : 'sd';
+    modalLastPhotoMode = modalViewMode;
     $('modal-name').textContent = title + ' · ' + (!display
       ? 'Embedded preview'
-      : canUpgrade ? `${dims} · Preview` : `${dims} · Original`);
+      : isFullOriginal ? `${dims} · Original` : `${dims} · SD`);
     $('modal-zoom').disabled = false;
-    if (display && sidedoor) {
-      modalPhotoMeta = {
-        name,
-        bytes,
-        encoded,
-        title,
-        cacheKey,
-        dims,
-        fullDims: isFullOriginal ? dims : '',
-        isFullOriginal,
-        depthBlob: null,
-        depthDims: '',
-        depthUnavailable: false,
-      };
-      if (canUpgrade) {
-        setModalHdState('available', 'HD', `Load full-resolution original (${fileSize(bytes)}) with 3s depth reveal`);
-      } else {
-        setModalHdState('ready', 'HD', `Showing full-resolution original (${dims})`);
-      }
-      setModalDepthState('available', 'Depth', 'Visualize Apple Depth Pro 2 depth map with Jet colormap');
-    } else {
-      modalPhotoMeta = {
-        name,
-        bytes,
-        encoded,
-        title,
-        cacheKey,
-        dims,
-        fullDims: dims,
-        isFullOriginal: true,
-        depthBlob: null,
-        depthDims: '',
-        depthUnavailable: true,
-      };
-    }
-    updateModalDownloadTooltip();
+    modalPhotoMeta = {
+      name,
+      bytes,
+      encoded,
+      title,
+      cacheKey,
+      sdDims: isFullOriginal ? '' : dims,
+      fullDims: isFullOriginal ? dims : '',
+      isFullOriginal,
+      hasSdOption,
+      hasHdOption,
+      depthBlob: null,
+      depthDims: '',
+      depthUnavailable: !hasHdOption,
+    };
+    syncModalViewButtons();
   } catch {
     if (request.signal.aborted) return;
     $('modal-status').textContent = 'Preview unavailable. You can still download the original.';
@@ -1109,21 +1193,27 @@ $('photo-dialog').addEventListener('close', () => {
   modalDepthRequest?.abort();
   modalDepthRequest = null;
   modalPhotoMeta = null;
-  modalPhotoBlob = null;
-  modalViewMode = 'preview';
+  modalSdBlob = null;
+  modalHdBlob = null;
+  modalViewMode = 'sd';
+  modalLastPhotoMode = 'sd';
   modalName = null;
   modalIndex = -1;
+  setModalSdState('hidden');
   setModalHdState('hidden');
   setModalDepthState('hidden');
   const legend = $('modal-depth-legend');
   if (legend) legend.hidden = true;
   $('modal-photo').removeAttribute('src');
-  if (modalUrl) URL.revokeObjectURL(modalUrl);
-  modalUrl = null;
+  if (modalSdUrl) URL.revokeObjectURL(modalSdUrl);
+  modalSdUrl = null;
+  if (modalHdUrl) URL.revokeObjectURL(modalHdUrl);
+  modalHdUrl = null;
   if (modalDepthUrl) URL.revokeObjectURL(modalDepthUrl);
   modalDepthUrl = null;
 });
 $('modal-close').onclick = () => $('photo-dialog').close();
+$('modal-sd').onclick = () => void showSdView();
 $('modal-hd').onclick = () => void loadOriginalPhoto();
 $('modal-depth').onclick = () => void toggleDepthView();
 $('modal-prev').onclick = (event) => { event.stopPropagation(); stepModalPhoto(-1); };
@@ -1155,15 +1245,15 @@ $('modal-zoom').onclick = togglePhotoZoom;
 $('modal-photo').onclick = togglePhotoZoom;
 $('modal-download').onclick = () => {
   if (modalViewMode === 'depth' && modalPhotoMeta?.depthBlob) {
-    triggerBlobDownload(modalPhotoMeta.depthBlob, `${fileStem(modalName)}-depth-jet.png`);
+    triggerBlobDownload(modalPhotoMeta.depthBlob, `${fileStem(modalName)}-depth-jet.jpg`);
     return;
   }
-  if (modalViewMode === 'preview' && modalPhotoBlob) {
-    triggerBlobDownload(modalPhotoBlob, `${fileStem(modalName)}-preview.jpg`);
+  if (modalViewMode === 'sd' && modalSdBlob) {
+    triggerBlobDownload(modalSdBlob, `${fileStem(modalName)}-sd.jpg`);
     return;
   }
-  if (modalViewMode === 'hd' && modalPhotoBlob) {
-    triggerBlobDownload(modalPhotoBlob, String(modalName || 'photo.jpg').split('/').pop());
+  if (modalViewMode === 'hd' && modalHdBlob) {
+    triggerBlobDownload(modalHdBlob, String(modalName || 'photo.jpg').split('/').pop());
     return;
   }
   downloadPhoto(modalName).catch(error => { $('modal-status').hidden = false; $('modal-status').textContent = error.message; });
@@ -1480,7 +1570,8 @@ function hydrateLibraryThumb(img) {
 const sunClockFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 function describeSunCapture(date) {
   const hour = date.getHours() + date.getMinutes() / 60;
-  const posPercent = Math.max(7, Math.min(93, ((hour - 5.5) / 13) * 86 + 7));
+  // Visible diagonal segment of the 108px corner ribbon spans ~28% to 72%.
+  const posPercent = Math.max(28, Math.min(72, ((hour - 5.5) / 13) * 44 + 28));
   const clock = sunClockFormat.format(date);
   if (hour < 5.5 || hour >= 20.0) {
     return { posPercent, clock, phase: 'Night', bg: 'linear-gradient(90deg, #0d152a, #1d2c52)', glow: 'rgba(186, 214, 255, 0.72)' };
@@ -1574,20 +1665,10 @@ function renderPhotos(resetScroll = false) {
           badge.style.setProperty('--sun-bg', sunInfo.bg);
           badge.style.setProperty('--sun-glow', sunInfo.glow);
           badge.title = `Sun angle capture at ${sunInfo.clock} · ${sunInfo.phase}`;
-          const track = document.createElement('span');
-          track.className = 'sun-track';
-          track.setAttribute('aria-hidden', 'true');
           const orb = document.createElement('span');
           orb.className = 'sun-orb';
-          track.append(orb);
-          const metaRow = document.createElement('span');
-          metaRow.className = 'sun-meta';
-          const labelSpan = document.createElement('span');
-          labelSpan.textContent = 'Sun angle';
-          const clockSpan = document.createElement('span');
-          clockSpan.textContent = sunInfo.clock;
-          metaRow.append(labelSpan, clockSpan);
-          badge.append(track, metaRow);
+          orb.setAttribute('aria-hidden', 'true');
+          badge.append(orb, 'Sun angle');
           view.title = `Open photo (${sunInfo.phase} · ${sunInfo.clock})`;
           view.setAttribute('aria-label', `Open ${name}. Sun angle capture at ${sunInfo.clock}, ${sunInfo.phase}.`);
         } else {

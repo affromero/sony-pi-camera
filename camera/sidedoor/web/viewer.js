@@ -35,6 +35,7 @@ const photoPrev = byId('photo-prev');
 const photoNext = byId('photo-next');
 const photoCounter = byId('photo-counter');
 const photoResolution = byId('photo-resolution');
+const photoSd = byId('photo-sd');
 const photoHd = byId('photo-hd');
 const photoDepth = byId('photo-depth');
 const photoDepthLegend = byId('photo-depth-legend');
@@ -57,9 +58,11 @@ let gallerySnapshot = '';
 let allPhotos = [];
 let activePhotoKind = 'all';
 let photoRequest;
-let photoUrl;
+let photoSdUrl;
+let photoHdUrl;
 let photoDepthUrl;
-let activeViewMode = 'preview';
+let activeViewMode = 'sd';
+let activeLastPhotoMode = 'sd';
 let photoDepthRequest;
 const depthJetCache = new Map();
 const photoCache = new Map();
@@ -446,7 +449,7 @@ async function renderViewerJetDepthBlob(depthImg) {
     data[i + 3] = 255;
   }
   ctx.putImageData(frame, 0, 0);
-  const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.95));
   return { blob, width, height };
 }
 
@@ -464,7 +467,8 @@ function photoStem(name) {
 const sunClockFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 function describeSunCapture(date) {
   const hour = date.getHours() + date.getMinutes() / 60;
-  const posPercent = Math.max(7, Math.min(93, ((hour - 5.5) / 13) * 86 + 7));
+  // Visible diagonal segment of the 108px corner ribbon spans ~28% to 72%.
+  const posPercent = Math.max(28, Math.min(72, ((hour - 5.5) / 13) * 44 + 28));
   const clock = sunClockFormat.format(date);
   if (hour < 5.5 || hour >= 20.0) {
     return { posPercent, clock, phase: 'Night', bg: 'linear-gradient(90deg, #0d152a, #1d2c52)', glow: 'rgba(186, 214, 255, 0.72)' };
@@ -488,6 +492,21 @@ function describeSunCapture(date) {
     return { posPercent, clock, phase: 'Dusk', bg: 'linear-gradient(90deg, #4b3869, #a6465c 52%, #dc7644)', glow: 'rgba(255, 168, 110, 0.92)' };
   }
   return { posPercent, clock, phase: 'Twilight', bg: 'linear-gradient(90deg, #172145, #3a3d73)', glow: 'rgba(196, 198, 255, 0.78)' };
+}
+
+function setPhotoSdState(state, title = '') {
+  if (!photoSd) return;
+  if (state === 'hidden') {
+    photoSd.hidden = true;
+    photoSd.dataset.state = '';
+    photoSd.disabled = true;
+    return;
+  }
+  photoSd.hidden = false;
+  photoSd.dataset.state = state;
+  photoSd.disabled = false;
+  photoSd.setAttribute('aria-pressed', String(state === 'active'));
+  photoSd.title = title;
 }
 
 function setPhotoHdState(state, label = 'HD', title = '') {
@@ -528,42 +547,105 @@ function updateViewerDownloadLink() {
   if (!photoDownload || !activePhotoMeta) return;
   if (activeViewMode === 'depth' && photoDepthUrl) {
     photoDownload.href = photoDepthUrl;
-    photoDownload.download = `${photoStem(activePhotoMeta.name)}-depth-jet.png`;
-    photoDownload.title = `Download the Jet colormap depth map currently shown (${activePhotoMeta.depthDims}, PNG)`;
-  } else if (activeViewMode === 'hd' && photoUrl) {
-    photoDownload.href = photoUrl;
+    photoDownload.download = `${photoStem(activePhotoMeta.name)}-depth-jet.jpg`;
+    photoDownload.title = `Download the Jet colormap depth map currently shown (${activePhotoMeta.depthDims}, JPEG)`;
+  } else if (activeViewMode === 'hd' && photoHdUrl) {
+    photoDownload.href = photoHdUrl;
     photoDownload.download = activePhotoMeta.name.split('/').at(-1);
-    photoDownload.title = `Download the full-resolution original photo currently shown (${activePhotoMeta.fullDims || activePhotoMeta.dims}, ${fileSize(activePhotoMeta.bytes)})`;
-  } else if (photoUrl) {
-    photoDownload.href = photoUrl;
-    photoDownload.download = `${photoStem(activePhotoMeta.name)}-preview.jpg`;
-    photoDownload.title = `Download the preview image currently shown (${activePhotoMeta.dims}). Click HD first to download the full-resolution original.`;
+    photoDownload.title = `Download the full-resolution original photo currently shown (${activePhotoMeta.fullDims || activePhotoMeta.sdDims}, ${fileSize(activePhotoMeta.bytes)})`;
+  } else if (photoSdUrl) {
+    photoDownload.href = photoSdUrl;
+    photoDownload.download = `${photoStem(activePhotoMeta.name)}-sd.jpg`;
+    photoDownload.title = `Download the SD preview image currently shown (${activePhotoMeta.sdDims}). Click HD first to download the full-resolution original.`;
   }
 }
 
-function showViewerPhotoMode() {
-  if (!activePhotoMeta || !photoUrl) return;
-  if (photoDepthLegend) photoDepthLegend.hidden = true;
-  photoFull.src = photoUrl;
-  activeViewMode = activePhotoMeta.isFullOriginal ? 'hd' : 'preview';
-  const activeDims = activePhotoMeta.isFullOriginal
-    ? (activePhotoMeta.fullDims || activePhotoMeta.dims)
-    : activePhotoMeta.dims;
-  if (photoResolution) {
-    photoResolution.hidden = false;
-    photoResolution.textContent = `${activeDims} · ${activePhotoMeta.isFullOriginal ? 'Original' : 'Preview'}`;
-  }
+function syncViewerViewButtons() {
+  if (!activePhotoMeta) return;
+  setPhotoSdState(
+    activeViewMode === 'sd' ? 'active' : 'available',
+    activeViewMode === 'sd'
+      ? `Showing fast SD preview (${activePhotoMeta.sdDims})`
+      : `Switch back to fast SD preview${activePhotoMeta.sdDims ? ` (${activePhotoMeta.sdDims})` : ''}`,
+  );
   if (activePhotoMeta.isFullOriginal) {
-    setPhotoHdState('ready', 'HD', `Showing full-resolution original (${activeDims})`);
+    setPhotoHdState(
+      'ready',
+      'HD',
+      activeViewMode === 'hd'
+        ? `Showing full-resolution original (${activePhotoMeta.fullDims})`
+        : `Switch to full-resolution original (${activePhotoMeta.fullDims})`,
+    );
   } else {
     setPhotoHdState('available', 'HD', `Load full-resolution original (${fileSize(activePhotoMeta.bytes)}) with 3s depth reveal`);
   }
   if (activePhotoMeta.depthUnavailable) {
     setPhotoDepthState('unavailable', 'Depth', 'Depth map is not available for this photo yet');
+  } else if (activeViewMode === 'depth') {
+    setPhotoDepthState('active', 'Depth', 'Return to photo view');
   } else {
     setPhotoDepthState('available', 'Depth', 'Visualize Apple Depth Pro 2 depth map with Jet colormap');
   }
   updateViewerDownloadLink();
+}
+
+async function showViewerSdMode() {
+  if (!activePhotoMeta) return;
+  cancelViewerHdSplash();
+  photoDepthRequest?.abort();
+  photoDepthRequest = undefined;
+  if (!photoSdUrl) {
+    const { name, encoded, cacheKey } = activePhotoMeta;
+    try {
+      const response = await fetch('/photo/' + encoded);
+      if (!response.ok || !photoDialog.open || activePhotoName !== name) return;
+      const blob = await response.blob();
+      if (!photoDialog.open || activePhotoName !== name) return;
+      photoSdUrl = URL.createObjectURL(blob);
+      storePhotoCache(cacheKey, blob, false);
+      const probe = new Image();
+      probe.src = photoSdUrl;
+      await probe.decode();
+      if (!photoDialog.open || activePhotoName !== name) return;
+      activePhotoMeta.sdDims = `${probe.naturalWidth} × ${probe.naturalHeight}`;
+    } catch {
+      return;
+    }
+  }
+  if (photoDepthLegend) photoDepthLegend.hidden = true;
+  photoFull.src = photoSdUrl;
+  activeViewMode = 'sd';
+  activeLastPhotoMode = 'sd';
+  if (photoResolution) {
+    photoResolution.hidden = false;
+    photoResolution.textContent = `${activePhotoMeta.sdDims} · SD`;
+  }
+  syncViewerViewButtons();
+}
+
+function showViewerHdMode() {
+  if (!activePhotoMeta || !photoHdUrl) return;
+  cancelViewerHdSplash();
+  photoDepthRequest?.abort();
+  photoDepthRequest = undefined;
+  if (photoDepthLegend) photoDepthLegend.hidden = true;
+  photoFull.src = photoHdUrl;
+  activeViewMode = 'hd';
+  activeLastPhotoMode = 'hd';
+  if (photoResolution) {
+    photoResolution.hidden = false;
+    photoResolution.textContent = `${activePhotoMeta.fullDims} · Original`;
+  }
+  syncViewerViewButtons();
+}
+
+function showViewerPhotoMode() {
+  if (!activePhotoMeta) return;
+  if (activeLastPhotoMode === 'hd' && photoHdUrl) {
+    showViewerHdMode();
+    return;
+  }
+  void showViewerSdMode();
 }
 
 async function toggleViewerDepthView() {
@@ -584,7 +666,7 @@ async function toggleViewerDepthView() {
       if (request.signal.aborted || !photoDialog.open || activePhotoName !== name) return;
       if (!depthImg) {
         activePhotoMeta.depthUnavailable = true;
-        setPhotoDepthState('unavailable', 'Depth', 'Depth map is not available for this photo yet');
+        syncViewerViewButtons();
         return;
       }
       jet = await renderViewerJetDepthBlob(depthImg);
@@ -601,13 +683,7 @@ async function toggleViewerDepthView() {
       photoResolution.hidden = false;
       photoResolution.textContent = `${activePhotoMeta.depthDims} · Depth (Jet)`;
     }
-    setPhotoDepthState('active', 'Depth', 'Return to photo view');
-    if (activePhotoMeta.isFullOriginal) {
-      setPhotoHdState('ready', 'HD', 'Return to full-resolution original photo');
-    } else {
-      setPhotoHdState('available', 'HD', `Load full-resolution original (${fileSize(activePhotoMeta.bytes)}) with 3s depth reveal`);
-    }
-    updateViewerDownloadLink();
+    syncViewerViewButtons();
   } catch {
     if (!request.signal.aborted && photoDialog.open && activePhotoName === name) {
       setPhotoDepthState('available', 'Depth', 'Retry loading depth map visualization');
@@ -626,7 +702,12 @@ function rasterMime(name, headerType) {
 }
 
 function storePhotoCache(cacheKey, blob, full) {
-  const entry = { blob, full, expires: Date.now() + photoCacheLifetime };
+  const existing = photoCache.get(cacheKey);
+  const entry = {
+    sdBlob: full ? (existing?.sdBlob ?? null) : blob,
+    hdBlob: full ? blob : (existing?.hdBlob ?? null),
+    expires: Date.now() + photoCacheLifetime,
+  };
   photoCache.delete(cacheKey);
   photoCache.set(cacheKey, entry);
   if (photoCache.size > 4) photoCache.delete(photoCache.keys().next().value);
@@ -941,28 +1022,33 @@ function clearPhoto() {
   photoDepthRequest?.abort();
   photoDepthRequest = undefined;
   activePhotoMeta = null;
-  activeViewMode = 'preview';
+  activeViewMode = 'sd';
+  activeLastPhotoMode = 'sd';
+  setPhotoSdState('hidden');
   setPhotoHdState('hidden');
   setPhotoDepthState('hidden');
   if (photoDepthLegend) photoDepthLegend.hidden = true;
   photoFull.classList.remove('hd-revealed');
   photoFull.removeAttribute('src');
   photoFull.hidden = true;
-  if (photoUrl) URL.revokeObjectURL(photoUrl);
-  photoUrl = undefined;
+  if (photoSdUrl) URL.revokeObjectURL(photoSdUrl);
+  photoSdUrl = undefined;
+  if (photoHdUrl) URL.revokeObjectURL(photoHdUrl);
+  photoHdUrl = undefined;
   if (photoDepthUrl) URL.revokeObjectURL(photoDepthUrl);
   photoDepthUrl = undefined;
 }
 
 async function loadOriginalViewerPhoto() {
   if (!activePhotoMeta || photoHdRequest) return;
-  if (activeViewMode === 'depth') {
-    showViewerPhotoMode();
-    if (activePhotoMeta.isFullOriginal) return;
-  } else if (activePhotoMeta.isFullOriginal) {
+  if (photoHdUrl) {
+    showViewerHdMode();
     return;
   }
-  const { name, encoded, bytes, cacheKey, dims } = activePhotoMeta;
+  if (activeViewMode === 'depth' && photoSdUrl) {
+    await showViewerSdMode();
+  }
+  const { name, encoded, bytes, cacheKey, sdDims } = activePhotoMeta;
   const request = new AbortController();
   photoHdRequest = request;
   setPhotoHdState('loading', 'HD 0%', 'Loading full-resolution original…');
@@ -1023,26 +1109,22 @@ async function loadOriginalViewerPhoto() {
         return;
       }
     }
-    const previousUrl = photoUrl;
-    photoUrl = upgradedUrl;
+    if (photoHdUrl) URL.revokeObjectURL(photoHdUrl);
+    photoHdUrl = upgradedUrl;
     activeViewMode = 'hd';
+    activeLastPhotoMode = 'hd';
     activePhotoMeta.isFullOriginal = true;
     activePhotoMeta.fullDims = `${upgraded.naturalWidth} × ${upgraded.naturalHeight}`;
     if (photoDepthLegend) photoDepthLegend.hidden = true;
     photoFull.src = upgradedUrl;
-    if (previousUrl) URL.revokeObjectURL(previousUrl);
     storePhotoCache(cacheKey, fullBlob, true);
     const fullDims = activePhotoMeta.fullDims;
     if (photoResolution) photoResolution.textContent = `${fullDims} · Original`;
-    setPhotoHdState('ready', 'HD', `Showing full-resolution original (${fullDims})`);
-    if (!activePhotoMeta.depthUnavailable) {
-      setPhotoDepthState('available', 'Depth', 'Visualize Apple Depth Pro 2 depth map with Jet colormap');
-    }
-    updateViewerDownloadLink();
+    syncViewerViewButtons();
   } catch {
     if (!request.signal.aborted && photoDialog.open && activePhotoName === name) {
       setPhotoHdState('available', 'HD', `Retry loading full-resolution original (${fileSize(bytes)})`);
-      if (photoResolution) photoResolution.textContent = `${dims} · Preview`;
+      if (photoResolution) photoResolution.textContent = `${sdDims} · SD`;
     }
   } finally {
     if (photoHdRequest === request) photoHdRequest = undefined;
@@ -1072,8 +1154,8 @@ async function openPhoto(name, encoded, bytes, saved) {
   try {
     const cached = photoCache.get(cacheKey);
     const validCache = cached?.expires > Date.now() ? cached : undefined;
-    let blob = validCache?.blob;
-    let isFullOriginal = Boolean(validCache?.full);
+    let blob = validCache?.hdBlob || validCache?.sdBlob;
+    let isFullOriginal = Boolean(validCache?.hdBlob);
     const cacheHit = Boolean(blob);
     if (!blob) {
       const response = await fetch((original ? '/photo/' : '/thumbnail/') + encoded, { signal: request.signal });
@@ -1104,13 +1186,19 @@ async function openPhoto(name, encoded, bytes, saved) {
       isFullOriginal = !original;
     }
     photoLoading.hidden = cacheHit;
-    photoUrl = URL.createObjectURL(blob);
+    const objectUrl = URL.createObjectURL(blob);
+    if (isFullOriginal) {
+      photoHdUrl = objectUrl;
+      if (validCache?.sdBlob) photoSdUrl = URL.createObjectURL(validCache.sdBlob);
+    } else {
+      photoSdUrl = objectUrl;
+    }
     await new Promise((resolve, reject) => {
       const signal = request.signal;
       photoFull.addEventListener('load', resolve, { once: true, signal });
       photoFull.addEventListener('error', reject, { once: true, signal });
       signal.addEventListener('abort', resolve, { once: true });
-      photoFull.src = photoUrl;
+      photoFull.src = objectUrl;
     });
     if (request.signal.aborted || !photoDialog.open) return;
     photoFull.hidden = false;
@@ -1120,28 +1208,23 @@ async function openPhoto(name, encoded, bytes, saved) {
     const canUpgrade = original && !isFullOriginal;
     if (photoResolution && original) {
       photoResolution.hidden = false;
-      photoResolution.textContent = canUpgrade ? `${dims} · Preview` : `${dims} · Original`;
+      photoResolution.textContent = canUpgrade ? `${dims} · SD` : `${dims} · Original`;
     }
     if (original) {
-      activeViewMode = canUpgrade ? 'preview' : 'hd';
+      activeViewMode = canUpgrade ? 'sd' : 'hd';
+      activeLastPhotoMode = activeViewMode;
       activePhotoMeta = {
         name,
         encoded,
         bytes,
         cacheKey,
-        dims,
+        sdDims: isFullOriginal ? '' : dims,
         fullDims: isFullOriginal ? dims : '',
         isFullOriginal,
         depthDims: '',
         depthUnavailable: false,
       };
-      if (canUpgrade) {
-        setPhotoHdState('available', 'HD', `Load full-resolution original (${fileSize(bytes)}) with 3s depth reveal`);
-      } else {
-        setPhotoHdState('ready', 'HD', `Showing full-resolution original (${dims})`);
-      }
-      setPhotoDepthState('available', 'Depth', 'Visualize Apple Depth Pro 2 depth map with Jet colormap');
-      updateViewerDownloadLink();
+      syncViewerViewButtons();
     }
   } catch {
     if (!request.signal.aborted)
@@ -1162,6 +1245,7 @@ photoDialog.addEventListener('close', () => {
 photoDialog.addEventListener('click', (event) => {
   if (event.target === photoDialog) photoDialog.close();
 });
+photoSd?.addEventListener('click', () => void showViewerSdMode());
 photoHd?.addEventListener('click', () => void loadOriginalViewerPhoto());
 photoDepth?.addEventListener('click', () => void toggleViewerDepthView());
 photoPrev?.addEventListener('click', (event) => {
@@ -1316,20 +1400,10 @@ function renderPhotos({ resetScroll = false } = {}) {
         badge.style.setProperty('--sun-bg', sunInfo.bg);
         badge.style.setProperty('--sun-glow', sunInfo.glow);
         badge.title = `Sun angle capture at ${sunInfo.clock} · ${sunInfo.phase}`;
-        const track = document.createElement('span');
-        track.className = 'sun-track';
-        track.setAttribute('aria-hidden', 'true');
         const orb = document.createElement('span');
         orb.className = 'sun-orb';
-        track.append(orb);
-        const metaRow = document.createElement('span');
-        metaRow.className = 'sun-meta';
-        const labelSpan = document.createElement('span');
-        labelSpan.textContent = 'Sun angle';
-        const clockSpan = document.createElement('span');
-        clockSpan.textContent = sunInfo.clock;
-        metaRow.append(labelSpan, clockSpan);
-        badge.append(track, metaRow);
+        orb.setAttribute('aria-hidden', 'true');
+        badge.append(orb, 'Sun angle');
         link.title = `Open photo (${sunInfo.phase} · ${sunInfo.clock})`;
       } else {
         badge.textContent = {sunrise:'Sunrise', sunset:'Sunset', sun:'Sun angle', fixed:'Fixed time'}[scheduled] || 'Scheduled';

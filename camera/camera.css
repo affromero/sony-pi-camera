@@ -1530,62 +1530,23 @@ aside {
 .capture-ribbon[data-kind="sunrise"] { background: #f9c779; color: #402509; }
 .capture-ribbon[data-kind="sunset"] { background: #633458; color: #fff; }
 .capture-ribbon[data-kind="sun"] {
-  left: 0;
-  right: 0;
-  bottom: 0;
-  width: auto;
-  padding: 5px 8px 4px;
-  transform: none;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
+  padding: 5px 0 2px;
   background: var(--sun-bg, linear-gradient(90deg, #1b4f8c, #4b9ce2));
   color: var(--sun-fg, #fff);
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  text-shadow: 0 1px 1.5px rgba(0, 0, 0, 0.35);
   pointer-events: auto;
-}
-
-.capture-ribbon[data-kind="sun"] .sun-track {
-  position: relative;
-  display: block;
-  height: 10px;
-  margin: 0 2px;
-}
-
-.capture-ribbon[data-kind="sun"] .sun-track::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 50%;
-  height: 1.5px;
-  transform: translateY(-50%);
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.34);
 }
 
 .capture-ribbon[data-kind="sun"] .sun-orb {
   position: absolute;
-  top: 50%;
+  top: 2px;
   left: var(--sun-pos, 50%);
-  width: 9px;
-  height: 9px;
+  width: 4.5px;
+  height: 4.5px;
   border-radius: 50%;
-  transform: translate(-50%, -50%);
-  background: radial-gradient(circle at 38% 35%, #fffef5 0%, #ffe680 55%, #f59e0b 100%);
-  box-shadow: 0 0 7px 2px var(--sun-glow, rgba(255, 232, 138, 0.85));
-}
-
-.capture-ribbon[data-kind="sun"] .sun-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  font-size: 9.5px;
-  font-weight: 700;
-  letter-spacing: 0.01em;
-  line-height: 1.1;
+  transform: translateX(-50%);
+  background: radial-gradient(circle at 38% 35%, #fffef5 0%, #ffe680 65%, #f59e0b 100%);
+  box-shadow: 0 0 4px 1px var(--sun-glow, rgba(255, 232, 138, 0.85));
 }
 
 /* Full-res photo modal */
@@ -1686,6 +1647,24 @@ dialog::backdrop {
   background: rgba(103, 236, 137, 0.14) !important;
   color: #8bf3a5 !important;
   cursor: pointer;
+}
+
+.modal-sd-btn {
+  border-color: rgba(203, 213, 225, 0.35) !important;
+  background: rgba(255, 255, 255, 0.06) !important;
+  color: #d1d5db !important;
+}
+
+.modal-sd-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.16) !important;
+  border-color: rgba(255, 255, 255, 0.65) !important;
+  color: #ffffff !important;
+}
+
+.modal-sd-btn[data-state="active"] {
+  border-color: rgba(255, 255, 255, 0.65) !important;
+  background: rgba(255, 255, 255, 0.2) !important;
+  color: #ffffff !important;
 }
 
 .modal-depth-btn {
