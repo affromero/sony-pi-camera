@@ -41,8 +41,9 @@ let modalViewMode = 'sd';
 let modalLastPhotoMode = 'sd';
 let modalSdBlob = null;
 let modalHdBlob = null;
-let modalDepthRequest = null;
+let modalTransitionRequest = null;
 const depthJetCache = new Map();
+const depthSourceCache = new Map();
 const overview = document.createElement('canvas');
 overview.id = 'mag-map';
 overview.width = 160;
@@ -449,6 +450,24 @@ function storeDepthJetCache(cacheKey, entry) {
   depthJetCache.set(cacheKey, entry);
   if (depthJetCache.size > 6) depthJetCache.delete(depthJetCache.keys().next().value);
 }
+function storeDepthSourceCache(cacheKey, depthImg) {
+  depthSourceCache.delete(cacheKey);
+  depthSourceCache.set(cacheKey, depthImg);
+  if (depthSourceCache.size > 6) depthSourceCache.delete(depthSourceCache.keys().next().value);
+}
+async function decodeObjectUrl(url) {
+  const image = new Image();
+  image.src = url;
+  await image.decode();
+  return image;
+}
+function abortModalTransition() {
+  cancelHdSplash();
+  hdRequest?.abort();
+  hdRequest = null;
+  modalTransitionRequest?.abort();
+  modalTransitionRequest = null;
+}
 function fileStem(name) {
   const base = String(name || 'photo').split('/').pop();
   return base.replace(/\.[^.]+$/, '') || base;
@@ -461,7 +480,7 @@ function triggerBlobDownload(blob, filename) {
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-function setModalSdState(state, title = '') {
+function setModalSdState(state, label = 'SD', title = '') {
   const button = $('modal-sd');
   if (!button) return;
   if (state === 'hidden') {
@@ -472,9 +491,11 @@ function setModalSdState(state, title = '') {
   }
   button.hidden = false;
   button.dataset.state = state;
-  button.disabled = false;
+  button.disabled = state === 'loading';
   button.setAttribute('aria-pressed', String(state === 'active'));
   button.title = title;
+  const text = button.querySelector('.modal-hd-label');
+  if (text) text.textContent = label;
 }
 function setModalHdState(state, label = 'HD', title = '') {
   const button = $('modal-hd');
@@ -537,9 +558,10 @@ function syncModalViewButtons() {
   if (modalPhotoMeta.hasSdOption) {
     setModalSdState(
       modalViewMode === 'sd' ? 'active' : 'available',
+      'SD',
       modalViewMode === 'sd'
         ? `Showing fast SD preview (${modalPhotoMeta.sdDims})`
-        : `Switch back to fast SD preview${modalPhotoMeta.sdDims ? ` (${modalPhotoMeta.sdDims})` : ''}`,
+        : `Switch back to fast SD preview${modalPhotoMeta.sdDims ? ` (${modalPhotoMeta.sdDims})` : ''} with inverse depth reveal`,
     );
   } else {
     setModalSdState('hidden');
@@ -551,7 +573,7 @@ function syncModalViewButtons() {
         'HD',
         modalViewMode === 'hd'
           ? `Showing full-resolution original (${modalPhotoMeta.fullDims})`
-          : `Switch to full-resolution original (${modalPhotoMeta.fullDims})`,
+          : `Switch to full-resolution original (${modalPhotoMeta.fullDims}) with 3s depth reveal`,
       );
     } else {
       setModalHdState('available', 'HD', `Load full-resolution original (${fileSize(modalPhotoMeta.bytes)}) with 3s depth reveal`);
@@ -562,97 +584,201 @@ function syncModalViewButtons() {
   if (modalPhotoMeta.depthUnavailable) {
     setModalDepthState('unavailable', 'Depth', 'Depth map is not available for this photo yet');
   } else if (modalViewMode === 'depth') {
-    setModalDepthState('active', 'Depth', 'Return to photo view');
+    setModalDepthState('active', 'Depth', 'Transform back to photo view with inverse depth reveal');
   } else if (modalPhotoMeta.hasHdOption) {
-    setModalDepthState('available', 'Depth', 'Visualize Apple Depth Pro 2 depth map with Jet colormap');
+    setModalDepthState('available', 'Depth', 'Transform photo into Apple Depth Pro 2 Jet colormap');
   } else {
     setModalDepthState('hidden');
   }
   updateModalDownloadTooltip();
 }
-async function showSdView() {
+async function runModalDepthTransition({
+  toUrl,
+  toImage = null,
+  depthSource,
+  direction,
+  blurFrom,
+  tint,
+  signal,
+  onStart,
+}) {
+  const img = $('modal-photo');
+  const viewport = img.parentElement;
+  const stage = viewport?.parentElement;
+  const wasZoomed = viewport?.classList.contains('actual-size');
+  if (wasZoomed || !stage || !img.complete || img.naturalWidth <= 0) return;
+  const targetImg = toImage || await decodeObjectUrl(toUrl);
+  if (signal.aborted || !$('photo-dialog').open) return;
+  onStart?.();
+  await playDepthHdSplash({
+    img,
+    stage,
+    lowSource: img,
+    highSource: targetImg,
+    depthSource,
+    signal,
+    durationMs: 3000,
+    direction,
+    blurFrom,
+    tint,
+  });
+}
+async function showSdView({ animate = true } = {}) {
   if (!modalPhotoMeta || !modalPhotoMeta.hasSdOption) return;
-  cancelHdSplash();
-  modalDepthRequest?.abort();
-  modalDepthRequest = null;
-  if (!modalSdUrl) {
-    const { name, encoded, cacheKey } = modalPhotoMeta;
-    try {
-      const response = await api(`/api/photos/${encoded}?display=1`);
+  if (modalViewMode === 'sd' && !modalTransitionRequest && !hdRequest) return;
+  const fromMode = modalViewMode;
+  abortModalTransition();
+  const { name, encoded, cacheKey } = modalPhotoMeta;
+  const request = new AbortController();
+  modalTransitionRequest = request;
+  try {
+    const depthPromise = animate ? fetchDepthImage(encoded, request.signal, cacheKey) : Promise.resolve(null);
+    let sdImg = null;
+    if (!modalSdUrl) {
+      setModalSdState('loading', 'SD…', 'Loading fast SD preview…');
+      const response = await api(`/api/photos/${encoded}?display=1`, { signal: request.signal });
       const blob = await response.blob();
-      if (!$('photo-dialog').open || modalName !== name) return;
+      if (request.signal.aborted || !$('photo-dialog').open || modalName !== name) return;
       modalSdBlob = blob;
       modalSdUrl = URL.createObjectURL(blob);
       storePhotoCache(cacheKey, blob, false);
-      const probe = new Image();
-      probe.src = modalSdUrl;
-      await probe.decode();
-      if (!$('photo-dialog').open || modalName !== name) return;
-      modalPhotoMeta.sdDims = `${probe.naturalWidth} × ${probe.naturalHeight}`;
-    } catch {
-      return;
+      sdImg = await decodeObjectUrl(modalSdUrl);
+      if (request.signal.aborted || !$('photo-dialog').open || modalName !== name) return;
+      modalPhotoMeta.sdDims = `${sdImg.naturalWidth} × ${sdImg.naturalHeight}`;
     }
+    if (animate && fromMode !== 'sd') {
+      const depthImg = await depthPromise;
+      if (request.signal.aborted || !$('photo-dialog').open || modalName !== name) return;
+      await runModalDepthTransition({
+        toUrl: modalSdUrl,
+        toImage: sdImg,
+        depthSource: depthImg,
+        direction: -1,
+        blurFrom: 0,
+        tint: fromMode === 'depth' ? [0.68, 0.86, 1.0] : [0.56, 0.84, 1.0],
+        signal: request.signal,
+        onStart: () => setModalSdState('loading', 'Switching SD…', 'Transforming back to SD preview…'),
+      });
+      if (request.signal.aborted || !$('photo-dialog').open || modalName !== name) return;
+    }
+    const legend = $('modal-depth-legend');
+    if (legend) legend.hidden = true;
+    $('modal-photo').src = modalSdUrl;
+    modalViewMode = 'sd';
+    modalLastPhotoMode = 'sd';
+    $('modal-name').textContent = `${modalPhotoMeta.title} · ${modalPhotoMeta.sdDims} · SD`;
+    syncModalViewButtons();
+  } catch {
+    if (!request.signal.aborted && $('photo-dialog').open && modalName === name) syncModalViewButtons();
+  } finally {
+    if (modalTransitionRequest === request) modalTransitionRequest = null;
   }
-  const legend = $('modal-depth-legend');
-  if (legend) legend.hidden = true;
-  $('modal-photo').src = modalSdUrl;
-  modalViewMode = 'sd';
-  modalLastPhotoMode = 'sd';
-  $('modal-name').textContent = `${modalPhotoMeta.title} · ${modalPhotoMeta.sdDims} · SD`;
-  syncModalViewButtons();
 }
-function showHdView() {
+async function showHdView({ animate = true } = {}) {
   if (!modalPhotoMeta || !modalHdUrl) return;
-  cancelHdSplash();
-  modalDepthRequest?.abort();
-  modalDepthRequest = null;
-  const legend = $('modal-depth-legend');
-  if (legend) legend.hidden = true;
-  $('modal-photo').src = modalHdUrl;
-  modalViewMode = 'hd';
-  modalLastPhotoMode = 'hd';
-  $('modal-name').textContent = `${modalPhotoMeta.title} · ${modalPhotoMeta.fullDims} · Original`;
-  syncModalViewButtons();
+  if (modalViewMode === 'hd' && !modalTransitionRequest && !hdRequest) return;
+  const fromMode = modalViewMode;
+  abortModalTransition();
+  const { name, encoded, cacheKey } = modalPhotoMeta;
+  const request = new AbortController();
+  modalTransitionRequest = request;
+  try {
+    if (animate && fromMode !== 'hd') {
+      const depthImg = await fetchDepthImage(encoded, request.signal, cacheKey);
+      if (request.signal.aborted || !$('photo-dialog').open || modalName !== name) return;
+      const isFromDepth = fromMode === 'depth';
+      await runModalDepthTransition({
+        toUrl: modalHdUrl,
+        depthSource: depthImg,
+        direction: isFromDepth ? -1 : 1,
+        blurFrom: isFromDepth ? 0 : 1,
+        tint: isFromDepth ? [0.68, 0.86, 1.0] : [0.56, 0.84, 1.0],
+        signal: request.signal,
+        onStart: () => setModalHdState('loading', 'Enhancing HD…', isFromDepth ? 'Transforming depth map back to HD…' : 'Applying depth-ordered HD reveal…'),
+      });
+      if (request.signal.aborted || !$('photo-dialog').open || modalName !== name) return;
+    }
+    const legend = $('modal-depth-legend');
+    if (legend) legend.hidden = true;
+    $('modal-photo').src = modalHdUrl;
+    modalViewMode = 'hd';
+    modalLastPhotoMode = 'hd';
+    $('modal-name').textContent = `${modalPhotoMeta.title} · ${modalPhotoMeta.fullDims} · Original`;
+    syncModalViewButtons();
+  } catch {
+    if (!request.signal.aborted && $('photo-dialog').open && modalName === name) syncModalViewButtons();
+  } finally {
+    if (modalTransitionRequest === request) modalTransitionRequest = null;
+  }
 }
 function showPhotoViewMode() {
   if (!modalPhotoMeta) return;
   if (modalLastPhotoMode === 'hd' && modalHdUrl) {
-    showHdView();
+    void showHdView();
     return;
   }
   if (modalSdUrl || modalPhotoMeta.hasSdOption) {
     void showSdView();
     return;
   }
-  if (modalHdUrl) showHdView();
+  if (modalHdUrl) void showHdView();
 }
 async function toggleDepthView() {
-  if (!modalPhotoMeta || modalDepthRequest) return;
+  if (!modalPhotoMeta) return;
   if (modalViewMode === 'depth') {
     showPhotoViewMode();
     return;
   }
-  cancelHdSplash();
+  abortModalTransition();
   const { name, encoded, title, cacheKey } = modalPhotoMeta;
   const request = new AbortController();
-  modalDepthRequest = request;
+  modalTransitionRequest = request;
   setModalDepthState('loading', 'Depth…', 'Loading Apple Depth Pro 2 depth map…');
   try {
+    let depthImg = depthSourceCache.get(cacheKey) || null;
     let jet = depthJetCache.get(cacheKey);
-    if (!jet) {
-      const depthImg = await fetchDepthImage(encoded, request.signal);
+    if (!jet || !depthImg) {
+      depthImg = depthImg || await fetchDepthImage(encoded, request.signal, cacheKey);
       if (request.signal.aborted || !$('photo-dialog').open || modalName !== name) return;
       if (!depthImg) {
         modalPhotoMeta.depthUnavailable = true;
         syncModalViewButtons();
         return;
       }
-      jet = await renderJetDepthBlob(depthImg);
-      if (request.signal.aborted || !$('photo-dialog').open || modalName !== name) return;
-      storeDepthJetCache(cacheKey, jet);
+      if (!jet) {
+        jet = await renderJetDepthBlob(depthImg);
+        if (request.signal.aborted || !$('photo-dialog').open || modalName !== name) return;
+        storeDepthJetCache(cacheKey, jet);
+      }
+    }
+    const nextDepthUrl = URL.createObjectURL(jet.blob);
+    let depthJetImg;
+    try {
+      depthJetImg = await decodeObjectUrl(nextDepthUrl);
+    } catch {
+      URL.revokeObjectURL(nextDepthUrl);
+      throw new Error('decode failed');
+    }
+    if (request.signal.aborted || !$('photo-dialog').open || modalName !== name) {
+      URL.revokeObjectURL(nextDepthUrl);
+      return;
+    }
+    await runModalDepthTransition({
+      toUrl: nextDepthUrl,
+      toImage: depthJetImg,
+      depthSource: depthImg,
+      direction: 1,
+      blurFrom: 0,
+      tint: [0.44, 0.94, 0.88],
+      signal: request.signal,
+      onStart: () => setModalDepthState('loading', 'Mapping depth…', 'Transforming photo into Jet depth map…'),
+    });
+    if (request.signal.aborted || !$('photo-dialog').open || modalName !== name) {
+      URL.revokeObjectURL(nextDepthUrl);
+      return;
     }
     if (modalDepthUrl) URL.revokeObjectURL(modalDepthUrl);
-    modalDepthUrl = URL.createObjectURL(jet.blob);
+    modalDepthUrl = nextDepthUrl;
     modalPhotoMeta.depthBlob = jet.blob;
     modalPhotoMeta.depthDims = `${jet.width} × ${jet.height}`;
     modalViewMode = 'depth';
@@ -667,7 +793,7 @@ async function toggleDepthView() {
       setModalDepthState('available', 'Depth', 'Retry loading depth map visualization');
     }
   } finally {
-    if (modalDepthRequest === request) modalDepthRequest = null;
+    if (modalTransitionRequest === request) modalTransitionRequest = null;
   }
 }
 function updateModalNav() {
@@ -754,7 +880,18 @@ function fitSourceForTexture(source, maxDim) {
   c.getContext('2d').drawImage(source, 0, 0, c.width, c.height);
   return c;
 }
-function playDepthHdSplash({ img, stage, lowSource, highSource, depthSource, signal, durationMs = 3000 }) {
+function playDepthHdSplash({
+  img,
+  stage,
+  lowSource,
+  highSource,
+  depthSource,
+  signal,
+  durationMs = 3000,
+  direction = 1,
+  blurFrom = 1,
+  tint = [0.56, 0.84, 1.0],
+}) {
   cancelHdSplash();
   const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const box = containedImageRect(img, stage);
@@ -762,6 +899,7 @@ function playDepthHdSplash({ img, stage, lowSource, highSource, depthSource, sig
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const canvas = document.createElement('canvas');
   canvas.className = 'hd-splash-canvas';
+  canvas.dataset.direction = direction > 0 ? 'forward' : 'inverse';
   canvas.style.left = `${box.left}px`;
   canvas.style.top = `${box.top}px`;
   canvas.style.width = `${box.width}px`;
@@ -772,7 +910,7 @@ function playDepthHdSplash({ img, stage, lowSource, highSource, depthSource, sig
 
   const gl = canvas.getContext('webgl', { alpha: true, antialias: false, premultipliedAlpha: false });
   if (!gl) {
-    // 2D fallback: smooth back-to-bottom reveal wave.
+    // 2D fallback: smooth directional reveal wave.
     const ctx = canvas.getContext('2d');
     return new Promise((resolve) => {
       let raf = 0;
@@ -789,17 +927,16 @@ function playDepthHdSplash({ img, stage, lowSource, highSource, depthSource, sig
         if (signal.aborted) { cleanup(); return; }
         const raw = Math.min(1, (now - start) / durationMs);
         const eased = raw < 0.5 ? 2 * raw * raw : 1 - ((-2 * raw + 2) ** 2) / 2;
-        const cutY = Math.round(canvas.height * eased);
+        const cutY = direction > 0 ? Math.round(canvas.height * eased) : Math.round(canvas.height * (1 - eased));
         ctx.clearRect(0, 0, canvas.width, canvas.height);
         ctx.drawImage(lowSource, 0, 0, canvas.width, canvas.height);
-        if (cutY > 0) {
-          ctx.save();
-          ctx.beginPath();
-          ctx.rect(0, 0, canvas.width, cutY);
-          ctx.clip();
-          ctx.drawImage(highSource, 0, 0, canvas.width, canvas.height);
-          ctx.restore();
-        }
+        ctx.save();
+        ctx.beginPath();
+        if (direction > 0) ctx.rect(0, 0, canvas.width, cutY);
+        else ctx.rect(0, cutY, canvas.width, canvas.height - cutY);
+        ctx.clip();
+        ctx.drawImage(highSource, 0, 0, canvas.width, canvas.height);
+        ctx.restore();
         const grad = ctx.createLinearGradient(0, Math.max(0, cutY - 28), 0, Math.min(canvas.height, cutY + 28));
         grad.addColorStop(0, 'rgba(158, 218, 255, 0)');
         grad.addColorStop(0.5, `rgba(210, 240, 255, ${(0.72 * Math.sin(raw * Math.PI)).toFixed(3)})`);
@@ -830,10 +967,13 @@ function playDepthHdSplash({ img, stage, lowSource, highSource, depthSource, sig
     uniform float uProgress;
     uniform float uEnvelope;
     uniform float uTime;
+    uniform float uDirection;
+    uniform float uBlurFrom;
+    uniform vec3 uTint;
     uniform vec2 uTexel;
     void main() {
       vec2 dStep = uTexel * 6.0;
-      float d = (
+      float rawDepth = (
         texture2D(uDepth, vUv).r * 0.28 +
         texture2D(uDepth, clamp(vUv + vec2(dStep.x, 0.0), 0.0, 1.0)).r * 0.12 +
         texture2D(uDepth, clamp(vUv - vec2(dStep.x, 0.0), 0.0, 1.0)).r * 0.12 +
@@ -844,7 +984,8 @@ function playDepthHdSplash({ img, stage, lowSource, highSource, depthSource, sig
         texture2D(uDepth, clamp(vUv + vec2(dStep.x, -dStep.y), 0.0, 1.0)).r * 0.06 +
         texture2D(uDepth, clamp(vUv + vec2(-dStep.x, dStep.y), 0.0, 1.0)).r * 0.06
       );
-      float ripple = 0.012 * sin(vUv.x * 14.0 - uTime * 3.8) * uEnvelope;
+      float d = uDirection > 0.0 ? rawDepth : (1.0 - rawDepth);
+      float ripple = 0.012 * sin(vUv.x * 14.0 - uTime * 3.8 * uDirection) * uEnvelope;
       float wave = uProgress + ripple;
       float dist = d - wave;
       float reveal = smoothstep(0.075, -0.045, dist);
@@ -856,19 +997,18 @@ function playDepthHdSplash({ img, stage, lowSource, highSource, depthSource, sig
         texture2D(uDepth, clamp(vUv + vec2(0.0, dStep.y), 0.0, 1.0)).r -
         texture2D(uDepth, clamp(vUv - vec2(0.0, dStep.y), 0.0, 1.0)).r
       );
-      vec2 refractUv = clamp(vUv + grad * crest * 0.04, 0.0, 1.0);
-      vec2 blurOff = uTexel * (2.6 * uEnvelope);
-      vec3 lowCol = (
+      vec2 refractUv = clamp(vUv + grad * crest * 0.04 * uDirection, 0.0, 1.0);
+      vec2 blurOff = uTexel * (2.6 * uEnvelope * uBlurFrom);
+      vec3 lowCol = uBlurFrom > 0.5 ? (
         texture2D(uLow, refractUv).rgb * 0.4 +
         texture2D(uLow, clamp(refractUv + vec2(blurOff.x, 0.0), 0.0, 1.0)).rgb * 0.15 +
         texture2D(uLow, clamp(refractUv - vec2(blurOff.x, 0.0), 0.0, 1.0)).rgb * 0.15 +
         texture2D(uLow, clamp(refractUv + vec2(0.0, blurOff.y), 0.0, 1.0)).rgb * 0.15 +
         texture2D(uLow, clamp(refractUv - vec2(0.0, blurOff.y), 0.0, 1.0)).rgb * 0.15
-      );
+      ) : texture2D(uLow, refractUv).rgb;
       vec3 highCol = texture2D(uHigh, refractUv).rgb;
       vec3 color = mix(lowCol, highCol, reveal);
-      vec3 splashTint = vec3(0.56, 0.84, 1.0);
-      color += splashTint * (crest * 0.30) + vec3(0.95, 0.99, 1.0) * (core * 0.34);
+      color += uTint * (crest * 0.30) + vec3(0.95, 0.99, 1.0) * (core * 0.34);
       gl_FragColor = vec4(color, 1.0);
     }
   `;
@@ -924,6 +1064,9 @@ function playDepthHdSplash({ img, stage, lowSource, highSource, depthSource, sig
   gl.uniform1i(gl.getUniformLocation(program, 'uLow'), 0);
   gl.uniform1i(gl.getUniformLocation(program, 'uHigh'), 1);
   gl.uniform1i(gl.getUniformLocation(program, 'uDepth'), 2);
+  gl.uniform1f(gl.getUniformLocation(program, 'uDirection'), direction > 0 ? 1.0 : -1.0);
+  gl.uniform1f(gl.getUniformLocation(program, 'uBlurFrom'), blurFrom ? 1.0 : 0.0);
+  gl.uniform3f(gl.getUniformLocation(program, 'uTint'), tint[0], tint[1], tint[2]);
   gl.uniform2f(gl.getUniformLocation(program, 'uTexel'), 1 / canvas.width, 1 / canvas.height);
   const locProgress = gl.getUniformLocation(program, 'uProgress');
   const locEnvelope = gl.getUniformLocation(program, 'uEnvelope');
@@ -963,7 +1106,8 @@ function playDepthHdSplash({ img, stage, lowSource, highSource, depthSource, sig
     raf = requestAnimationFrame(render);
   });
 }
-async function fetchDepthImage(encoded, signal) {
+async function fetchDepthImage(encoded, signal, cacheKey) {
+  if (cacheKey && depthSourceCache.has(cacheKey)) return depthSourceCache.get(cacheKey);
   let url;
   try {
     const response = await api(`/api/depth/${encoded}`, { signal });
@@ -974,6 +1118,7 @@ async function fetchDepthImage(encoded, signal) {
     depthImg.src = url;
     await depthImg.decode();
     URL.revokeObjectURL(url);
+    if (cacheKey) storeDepthSourceCache(cacheKey, depthImg);
     return depthImg;
   } catch {
     if (url) URL.revokeObjectURL(url);
@@ -981,20 +1126,19 @@ async function fetchDepthImage(encoded, signal) {
   }
 }
 async function loadOriginalPhoto() {
-  if (!modalPhotoMeta || hdRequest) return;
+  if (!modalPhotoMeta) return;
   if (modalHdUrl) {
-    showHdView();
+    await showHdView();
     return;
   }
-  if (modalViewMode === 'depth' && modalSdUrl) {
-    await showSdView();
-  }
+  const fromMode = modalViewMode;
+  abortModalTransition();
   const {name, bytes, encoded, title, cacheKey, sdDims} = modalPhotoMeta;
   const request = new AbortController();
   hdRequest = request;
   setModalHdState('loading', 'HD 0%', 'Loading full-resolution original…');
   try {
-    const depthPromise = fetchDepthImage(encoded, request.signal);
+    const depthPromise = fetchDepthImage(encoded, request.signal, cacheKey);
     const fullResponse = await api(`/api/photos/${encoded}`, {signal:request.signal});
     const mime = rasterMime(name, fullResponse.headers.get('Content-Type'));
     const fullBlob = await readResponseBlob(
@@ -1030,8 +1174,9 @@ async function loadOriginalPhoto() {
     const oldHeight = img.naturalHeight || 1;
     const centerX = wasZoomed ? (viewport.scrollLeft + viewport.clientWidth / 2) / oldWidth : 0.5;
     const centerY = wasZoomed ? (viewport.scrollTop + viewport.clientHeight / 2) / oldHeight : 0.5;
+    const isFromDepth = fromMode === 'depth';
     if (!wasZoomed && stage && img.complete && img.naturalWidth > 0) {
-      setModalHdState('loading', 'Enhancing HD…', 'Applying depth-ordered HD reveal…');
+      setModalHdState('loading', 'Enhancing HD…', isFromDepth ? 'Transforming depth map back to HD…' : 'Applying depth-ordered HD reveal…');
       await playDepthHdSplash({
         img,
         stage,
@@ -1040,6 +1185,9 @@ async function loadOriginalPhoto() {
         depthSource: depthImg,
         signal: request.signal,
         durationMs: 3000,
+        direction: isFromDepth ? -1 : 1,
+        blurFrom: isFromDepth ? 0 : 1,
+        tint: isFromDepth ? [0.68, 0.86, 1.0] : [0.56, 0.84, 1.0],
       });
       if (request.signal.aborted || !$('photo-dialog').open || modalName !== name) {
         URL.revokeObjectURL(upgradedUrl);
@@ -1079,10 +1227,7 @@ async function openPhoto(name, bytes, saved) {
   $('modal-zoom').disabled = true;
   $('modal-zoom').textContent = '100%';
   originalRequest?.abort();
-  hdRequest?.abort();
-  hdRequest = null;
-  modalDepthRequest?.abort();
-  modalDepthRequest = null;
+  abortModalTransition();
   modalPhotoMeta = null;
   modalSdBlob = null;
   modalHdBlob = null;
@@ -1188,10 +1333,7 @@ $('photo-dialog').addEventListener('close', () => {
   cancelHdSplash();
   originalRequest?.abort();
   originalRequest = null;
-  hdRequest?.abort();
-  hdRequest = null;
-  modalDepthRequest?.abort();
-  modalDepthRequest = null;
+  abortModalTransition();
   modalPhotoMeta = null;
   modalSdBlob = null;
   modalHdBlob = null;
