@@ -63,6 +63,7 @@ test('LAN viewer runs without access.json and serves cached photos and range-see
   const timelapseDir = join(root, 'timelapse');
   await mkdir(join(cacheDir, 'thumbs'), { recursive: true });
   await mkdir(join(cacheDir, 'display'), { recursive: true });
+  await mkdir(join(cacheDir, 'depth'), { recursive: true });
   await mkdir(photosDir, { recursive: true });
   await mkdir(timelapseDir, { recursive: true });
 
@@ -82,6 +83,7 @@ test('LAN viewer runs without access.json and serves cached photos and range-see
   const key = cacheKey(photoName);
   await writeFile(join(cacheDir, 'thumbs', key), 'cached-thumb');
   await writeFile(join(cacheDir, 'display', key), 'cached-display');
+  await writeFile(join(cacheDir, 'depth', key), 'cached-depth');
 
   const mp4Bytes = Buffer.from('0123456789abcdef');
   await writeFile(join(timelapseDir, 'sunset.mp4'), mp4Bytes);
@@ -170,6 +172,13 @@ test('LAN viewer runs without access.json and serves cached photos and range-see
   assert.equal(original.status, 200);
   assert.equal(original.data.toString(), 'full-resolution-original');
   assert.match(original.headers['content-disposition'], /^attachment/);
+
+  const depth = await call(port, `/depth/${encodeURIComponent(photoName)}`);
+  assert.equal(depth.status, 200);
+  assert.equal(depth.headers['content-type'], 'image/jpeg');
+  assert.equal(depth.data.toString(), 'cached-depth');
+  assert.equal((await call(port, `/depth/${encodeURIComponent(sunPhotoName)}`)).status, 404);
+  assert.equal((await call(port, '/depth/%2e%2e%2Ffile')).status, 404);
 
   assert.equal((await call(port, '/photo/unsafe.svg')).status, 415);
   assert.equal((await call(port, '/photo/link.jpg')).status, 404);
@@ -308,17 +317,24 @@ test('relay forwards Range headers and timelapse routes require authentication o
   const root = await mkdtemp(join(tmpdir(), 'sony-camera-relay-timelapse-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const stateDir = join(root, 'state');
+  const photosDir = join(root, 'photos');
+  const cacheDir = join(root, 'cache');
   const timelapseDir = join(root, 'timelapse');
   await mkdir(stateDir, { recursive: true });
+  await mkdir(photosDir, { recursive: true });
+  await mkdir(join(cacheDir, 'depth'), { recursive: true });
   await mkdir(timelapseDir, { recursive: true });
   await initializeAdmin(stateDir, 'valid-admin-password');
+  const depthPhoto = '20261216-214338-ebd13fdf-sun.jpg';
+  await writeFile(join(photosDir, depthPhoto), 'original-photo');
+  await writeFile(join(cacheDir, 'depth', cacheKey(depthPhoto)), 'auth-depth-jpeg');
   await writeFile(join(timelapseDir, 'sunrise.mp4'), 'abcdefghij');
   await writeFile(join(timelapseDir, 'manifest.json'), JSON.stringify({
     updatedAt: 1797285000,
     streams: [{ id: 'sunrise', label: 'Sunrise', frames: 2, fps: 4, duration: 0.5, bytes: 10 }],
   }));
 
-  const archive = createArchive({ timelapseDir });
+  const archive = createArchive({ photosDir, cacheDir, timelapseDir });
   const camera = createCamera({ port: 9, cameraToken: 'token', archive });
   const origin = 'https://camera.example.test';
   const shared = await createViewer({ origin, directory: stateDir, camera, mode: 'shared' });
@@ -330,6 +346,8 @@ test('relay forwards Range headers and timelapse routes require authentication o
 
   assert.equal((await call(relayPort, '/timelapse', { host: 'camera.example.test' })).status, 401);
   assert.equal((await call(relayPort, '/timelapse/sunrise', { host: 'camera.example.test' })).status, 401);
+  assert.equal((await call(relayPort, `/depth/${encodeURIComponent(depthPhoto)}`, { host: 'camera.example.test' })).status, 401);
+  assert.equal((await call(relayPort, `/api/depth/${encodeURIComponent(depthPhoto)}`, { host: 'camera.example.test' })).status, 401);
   const login = await call(relayPort, '/access/login', {
     method: 'POST',
     host: 'camera.example.test',
@@ -337,6 +355,18 @@ test('relay forwards Range headers and timelapse routes require authentication o
     body: { password: 'valid-admin-password' },
   });
   assert.equal(login.status, 200);
+  const depthViewer = await call(relayPort, `/depth/${encodeURIComponent(depthPhoto)}`, {
+    host: 'camera.example.test',
+    cookie: login.cookie,
+  });
+  assert.equal(depthViewer.status, 200);
+  assert.equal(depthViewer.data.toString(), 'auth-depth-jpeg');
+  const depthAdmin = await call(relayPort, `/api/depth/${encodeURIComponent(depthPhoto)}`, {
+    host: 'camera.example.test',
+    cookie: login.cookie,
+  });
+  assert.equal(depthAdmin.status, 200);
+  assert.equal(depthAdmin.data.toString(), 'auth-depth-jpeg');
   const partial = await call(relayPort, '/timelapse/sunrise', {
     host: 'camera.example.test',
     cookie: login.cookie,

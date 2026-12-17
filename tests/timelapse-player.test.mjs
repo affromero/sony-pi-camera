@@ -225,21 +225,21 @@ test('timelapse speed uses fps options and keeps download link and playbackRate 
   assert.equal(select.value, '3');
   assert.equal(video.playbackRate, 0.75);
   assert.equal(video.defaultPlaybackRate, 0.75);
-  assert.equal(download.href, '/timelapse/sunrise/download?fps=3');
-  assert.equal(download.download, 'timelapse-sunrise-3fps.mp4');
+  assert.equal(download.href, '/timelapse/all/download?fps=3');
+  assert.equal(download.download, 'timelapse-all-3fps.mp4');
 
   select.value = '0.5';
   select.dispatch('change');
   assert.equal(video.playbackRate, 0.125);
   assert.equal(video.defaultPlaybackRate, 0.125);
-  assert.equal(download.href, '/timelapse/sunrise/download?fps=0.5');
-  assert.equal(download.download, 'timelapse-sunrise-0.5fps.mp4');
+  assert.equal(download.href, '/timelapse/all/download?fps=0.5');
+  assert.equal(download.download, 'timelapse-all-0.5fps.mp4');
 
   select.value = '10';
   select.dispatch('change');
   assert.equal(video.playbackRate, 2.5);
-  assert.equal(download.href, '/timelapse/sunrise/download?fps=10');
-  assert.equal(download.download, 'timelapse-sunrise-10fps.mp4');
+  assert.equal(download.href, '/timelapse/all/download?fps=10');
+  assert.equal(download.download, 'timelapse-all-10fps.mp4');
 });
 
 test('seeking works cleanly across sunrise, sunset, and all switches even before metadata loads', async (t) => {
@@ -252,11 +252,13 @@ test('seeking works cleanly across sunrise, sunset, and all switches even before
   const download = section.querySelector('a');
   const select = section.querySelector('select');
   const tabs = section.querySelectorAll('.timelapse-tab');
+  const sunriseTab = tabs.find((tab) => tab.dataset.stream === 'sunrise');
   const sunsetTab = tabs.find((tab) => tab.dataset.stream === 'sunset');
   const allTab = tabs.find((tab) => tab.dataset.stream === 'all');
   const nextButton = section.querySelectorAll('button').find((btn) => btn.getAttribute('aria-label') === 'Next frame');
 
-  // Set 1 fps and start scrubbing on sunrise without releasing (simulates interrupted drag).
+  // Switch to sunrise, set 1 fps, and start scrubbing without releasing (simulates interrupted drag).
+  sunriseTab.onclick();
   select.value = '1';
   select.dispatch('change');
   video.readyState = 4;
@@ -330,6 +332,13 @@ test('timelapse displays stream resolution and coalesces rapid seeks while seeki
   const counts = section.querySelectorAll('.timelapse-tab-count').map((node) => node.textContent);
   assert.deepEqual(counts, ['16', '11']);
 
+  // Initial load picks the stream with the newest capture timestamp (sunset).
+  const [sunriseTab, sunsetTab] = section.querySelectorAll('.timelapse-tab');
+  assert.equal(sunsetTab.getAttribute('aria-pressed'), 'true');
+  assert.equal(sunriseTab.getAttribute('aria-pressed'), 'false');
+
+  // Switch to the 16-frame sunrise stream so we can coalesce rapid seeks up to frame 14.
+  sunriseTab.onclick();
   const video = section.querySelector('video');
   const range = section.querySelector('input');
   video.readyState = 4;

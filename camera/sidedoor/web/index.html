@@ -56,20 +56,20 @@
         </div>
         <div id="photos-toolbar" class="gallery-toolbar" hidden>
           <div id="photos-kinds" class="gallery-kinds" role="group" aria-label="Filter photos by capture type">
-            <button type="button" class="gallery-kind" data-kind="all" aria-pressed="true">All</button>
-            <button type="button" class="gallery-kind" data-kind="sunrise" aria-pressed="false"><span class="gallery-dot" aria-hidden="true"></span>Sunrise</button>
-            <button type="button" class="gallery-kind" data-kind="sunset" aria-pressed="false"><span class="gallery-dot" aria-hidden="true"></span>Sunset</button>
-            <button type="button" class="gallery-kind" data-kind="fixed" aria-pressed="false" hidden><span class="gallery-dot" aria-hidden="true"></span>Fixed time</button>
-            <button type="button" class="gallery-kind" data-kind="manual" aria-pressed="false"><span class="gallery-dot" aria-hidden="true"></span>Manual</button>
+            <button type="button" class="gallery-kind" data-kind="all" aria-pressed="true" title="Show all photos">All</button>
+            <button type="button" class="gallery-kind" data-kind="sunrise" aria-pressed="false" title="Show sunrise scheduled photos"><span class="gallery-dot" aria-hidden="true"></span>Sunrise</button>
+            <button type="button" class="gallery-kind" data-kind="sunset" aria-pressed="false" title="Show sunset scheduled photos"><span class="gallery-dot" aria-hidden="true"></span>Sunset</button>
+            <button type="button" class="gallery-kind" data-kind="fixed" aria-pressed="false" hidden title="Show fixed-time scheduled photos"><span class="gallery-dot" aria-hidden="true"></span>Fixed time</button>
+            <button type="button" class="gallery-kind" data-kind="manual" aria-pressed="false" title="Show manual photos"><span class="gallery-dot" aria-hidden="true"></span>Manual</button>
           </div>
           <div class="gallery-controls">
-            <label class="gallery-field"><span>From</span><input id="photos-from" type="date" aria-label="Show photos saved on or after date"></label>
-            <label class="gallery-field"><span>To</span><input id="photos-through" type="date" aria-label="Show photos saved on or before date"></label>
+            <label class="gallery-field"><span>From</span><input id="photos-from" type="date" aria-label="Show photos saved on or after date" title="Filter photos taken on or after this date"></label>
+            <label class="gallery-field"><span>To</span><input id="photos-through" type="date" aria-label="Show photos saved on or before date" title="Filter photos taken on or before this date"></label>
             <select id="photos-sort" aria-label="Sort photos" title="Choose whether newer or older photos appear first">
               <option value="new">Newest first</option>
               <option value="old">Oldest first</option>
             </select>
-            <button id="photos-reset" type="button" class="gallery-reset" hidden>Reset</button>
+            <button id="photos-reset" type="button" class="gallery-reset" hidden title="Clear active photo filters">Reset</button>
           </div>
         </div>
         <div id="photos-shell" class="photos-carousel-shell">
@@ -85,9 +85,10 @@
         <span id="photo-counter" class="photo-dialog-counter" hidden></span>
         <h2 id="photo-title"></h2>
         <span id="photo-resolution" class="photo-dialog-resolution" hidden></span>
-        <button id="photo-hd" class="photo-hd-btn" type="button" hidden title="Load full-resolution original photo"><span class="photo-hd-spinner" aria-hidden="true"></span><span class="photo-hd-label">HD</span></button>
-        <a id="photo-download" title="Download the original photo file" download>Download</a>
-        <form method="dialog"><button type="submit" title="Close this photo and return to the gallery" autofocus>Close</button></form>
+        <button id="photo-hd" class="photo-hd-btn" type="button" hidden title="Load full-resolution original photo with depth reveal"><span class="photo-hd-spinner" aria-hidden="true"></span><span class="photo-hd-label">HD</span></button>
+        <button id="photo-depth" class="photo-hd-btn photo-depth-btn" type="button" hidden title="Visualize Apple Depth Pro 2 depth map with Jet colormap"><span class="photo-hd-spinner" aria-hidden="true"></span><span class="photo-hd-label">Depth</span></button>
+        <a id="photo-download" title="Download the currently displayed image" download>Download</a>
+        <form method="dialog"><button type="submit" title="Close this photo and return to the gallery (Esc)" autofocus>Close</button></form>
       </div>
       <div class="photo-dialog-stage">
         <button id="photo-prev" class="photo-nav-btn photo-nav-prev" type="button" aria-label="Previous photo" title="Previous photo (Left arrow)" hidden>‹</button>
@@ -99,6 +100,11 @@
             <p id="photo-bytes"></p>
           </div>
           <p id="photo-status" role="status"></p>
+        </div>
+        <div id="photo-depth-legend" class="depth-legend" hidden aria-label="Depth colormap scale from far to near" title="Jet colormap scale: blue is far background, red is near foreground">
+          <span>Far</span>
+          <span class="depth-legend-bar" aria-hidden="true"></span>
+          <span>Near</span>
         </div>
         <button id="photo-next" class="photo-nav-btn photo-nav-next" type="button" aria-label="Next photo" title="Next photo (Right arrow)" hidden>›</button>
       </div>

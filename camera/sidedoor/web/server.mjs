@@ -323,7 +323,7 @@ export async function createViewer({
     response.setHeader('Referrer-Policy', 'no-referrer');
     if (!lan) response.setHeader('Strict-Transport-Security', 'max-age=31536000');
     response.setHeader('Content-Security-Policy',
-      "default-src 'self'; img-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'");
+      "default-src 'self'; img-src 'self' blob:; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'");
     if (!allowedHosts.has(request.headers.host)) return send(response, 403, { error: 'Forbidden.' });
     if (lan && (!request.socket.remoteAddress || request.socket.remoteFamily !== 'IPv4' ||
         !lanNetwork.check(request.socket.remoteAddress, 'ipv4') ||
@@ -342,7 +342,7 @@ export async function createViewer({
     }
     const route = request.method + ' ' + path;
     const accessAction = path.startsWith('/access/') ? path.slice(8) : null;
-    const photoRoute = request.method === 'GET' && /^\/(thumbnail|photo|download)\/([^/?]+)$/.exec(path);
+    const photoRoute = request.method === 'GET' && /^\/(thumbnail|depth|photo|download)\/([^/?]+)$/.exec(path);
     const timelapseMedia = (request.method === 'GET' || request.method === 'HEAD') &&
       /^\/timelapse\/(sunrise|sunset|sun|all)(?:\?v=[0-9a-f]{1,16})?$/.exec(path);
     const timelapsePoster = request.method === 'GET' &&
@@ -397,7 +397,7 @@ export async function createViewer({
         response.setHeader('Referrer-Policy', 'strict-origin');
         response.setHeader('Content-Security-Policy',
           "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; " +
-          "img-src 'self' blob: data:; worker-src blob:; connect-src 'self' https://tile.openstreetmap.org; " +
+          "img-src 'self' blob: data:; media-src 'self' blob:; worker-src blob:; connect-src 'self' https://tile.openstreetmap.org; " +
           "script-src 'self' https://cdn.jsdelivr.net; style-src 'self' https://cdn.jsdelivr.net");
         const menu = await readFile(new URL('admin-menu.html', import.meta.url), 'utf8');
         content = content.replace('<body>', '<body data-sidedoor>')
@@ -406,11 +406,16 @@ export async function createViewer({
       }
       return send(response, 200, content, type);
     }
-    const controlPhoto = request.method === 'GET' && /^\/api\/(photos|thumbnail)\/([^/?]+)(\?display=1)?$/.exec(path);
+    const controlPhoto = request.method === 'GET' && /^\/api\/(photos|thumbnail|depth)\/([^/?]+)(\?display=1)?$/.exec(path);
     if (controlRoutes.has(route) || controlPhoto) {
       await authenticate(request, true);
       const name = controlPhoto && photoName(controlPhoto[2]);
       if (controlPhoto && !name) return send(response, 404, { error: 'Photo unavailable.' });
+      if (controlPhoto?.[1] === 'depth') {
+        const jpeg = camera.depth ? await camera.depth(name) : null;
+        if (jpeg) return send(response, 200, jpeg, 'image/jpeg');
+        return send(response, 404, { error: 'Depth map unavailable.' });
+      }
       const body = request.method === 'POST' ? await readJson(request, 4096) : undefined;
       const result = controlPhoto?.[1] === 'photos'
         ? await camera.download(name, response, Boolean(controlPhoto[3]))
@@ -527,6 +532,11 @@ export async function createViewer({
           const jpeg = await camera.thumbnail(name);
           if (jpeg) return send(response, 200, jpeg, 'image/jpeg');
           return send(response, 404, { error: 'Thumbnail unavailable.' });
+        }
+        if (photoRoute[1] === 'depth') {
+          const jpeg = camera.depth ? await camera.depth(name) : null;
+          if (jpeg) return send(response, 200, jpeg, 'image/jpeg');
+          return send(response, 404, { error: 'Depth map unavailable.' });
         }
         const status = await camera.download(name, response, photoRoute[1] === 'photo');
         if (status !== 200) send(response, status, { error: 'Photo unavailable.' });

@@ -38,7 +38,11 @@ DISPLAY_MAX_DIM = 2048
 DISPLAY_QUALITY = 86
 POSTER_MAX_DIM = 1280
 POSTER_QUALITY = 84
-MANIFEST_VERSION = 2
+MANIFEST_VERSION = 3
+DEFAULT_FALLBACK_WIDTH = 1920
+DEFAULT_FALLBACK_HEIGHT = 1280
+FULL_RES_FRAME_QUALITY = 95
+ROTATED_EXIF_ORIENTATIONS = {5, 6, 7, 8}
 
 
 @dataclass(frozen=True)
@@ -365,14 +369,78 @@ def write_manifest(manifest_path: Path, payload: dict[str, Any]) -> None:
         tmp_path.unlink(missing_ok=True)
 
 
+def _exif_orientation(image: Image.Image) -> int:
+    try:
+        exif = image.getexif()
+    except Exception:
+        return 1
+    value = exif.get(274, 1)
+    return value if isinstance(value, int) else 1
+
+
+def _oriented_dimensions(path: Path) -> tuple[int, int] | None:
+    try:
+        with Image.open(path) as image:
+            w, h = image.size
+            if _exif_orientation(image) in ROTATED_EXIF_ORIENTATIONS:
+                w, h = h, w
+            return (max(2, w - (w % 2)), max(2, h - (h % 2)))
+    except OSError:
+        return None
+
+
+def _resolve_target_dimensions(
+    frames: list[PhotoRecord],
+    width: int | None,
+    height: int | None,
+) -> tuple[int, int]:
+    if width and width > 0 and height and height > 0:
+        return (max(2, width - (width % 2)), max(2, height - (height % 2)))
+    best: tuple[int, int] | None = None
+    for frame in frames:
+        dims = _oriented_dimensions(frame.path)
+        if dims is None:
+            continue
+        if best is None or (dims[0] * dims[1]) > (best[0] * best[1]):
+            best = dims
+    return best or (DEFAULT_FALLBACK_WIDTH, DEFAULT_FALLBACK_HEIGHT)
+
+
+def _prepare_timelapse_frame(
+    frame: PhotoRecord,
+    *,
+    display_map: dict[str, Path],
+    fallback_root: Path,
+    target_width: int,
+    target_height: int,
+) -> Path:
+    max_target = max(target_width, target_height)
+    if max_target <= DISPLAY_MAX_DIM:
+        cached = display_map.get(frame.rel_posix)
+        if cached is not None and cached.is_file():
+            return cached
+        rendered = fallback_root / cache_key(frame.rel_posix)
+        if not rendered.is_file():
+            render_jpeg(frame.path, rendered, max_target, DISPLAY_QUALITY)
+        return rendered
+    with Image.open(frame.path) as raw:
+        orientation = _exif_orientation(raw)
+    if orientation == 1:
+        return frame.path
+    rendered = fallback_root / cache_key(frame.rel_posix)
+    if not rendered.is_file():
+        render_jpeg(frame.path, rendered, max_target, FULL_RES_FRAME_QUALITY)
+    return rendered
+
+
 def build_timelapses(
     photos_dir: Path,
     output_dir: Path,
     *,
     cache_dir: Path | None = None,
     fps: int = 4,
-    width: int = 1920,
-    height: int = 1280,
+    width: int | None = None,
+    height: int | None = None,
     crf: int = 20,
     force: bool = False,
     ffmpeg_bin: str = "ffmpeg",
@@ -404,8 +472,15 @@ def build_timelapses(
                 target_poster.unlink(missing_ok=True)
                 continue
 
+            target_width, target_height = _resolve_target_dimensions(
+                frames, width, height
+            )
             fingerprint = stream_fingerprint(
-                frames, fps=fps, width=width, height=height, crf=crf
+                frames,
+                fps=fps,
+                width=target_width,
+                height=target_height,
+                crf=crf,
             )
             previous = existing.get(stream_id)
             if (
@@ -420,18 +495,15 @@ def build_timelapses(
             frame_paths: list[Path] = []
             valid_frames: list[PhotoRecord] = []
             for frame in frames:
-                cached = display_map.get(frame.rel_posix)
-                if cached is not None and cached.is_file():
-                    frame_paths.append(cached)
-                    valid_frames.append(frame)
-                    continue
-                rendered = fallback_root / cache_key(frame.rel_posix)
                 try:
-                    if not rendered.is_file():
-                        render_jpeg(
-                            frame.path, rendered, width, DISPLAY_QUALITY
-                        )
-                    frame_paths.append(rendered)
+                    prepared = _prepare_timelapse_frame(
+                        frame,
+                        display_map=display_map,
+                        fallback_root=fallback_root,
+                        target_width=target_width,
+                        target_height=target_height,
+                    )
+                    frame_paths.append(prepared)
                     valid_frames.append(frame)
                 except OSError as exc:
                     print(
@@ -448,8 +520,8 @@ def build_timelapses(
                 frame_paths,
                 target_mp4,
                 fps=fps,
-                width=width,
-                height=height,
+                width=target_width,
+                height=target_height,
                 crf=crf,
                 ffmpeg_bin=ffmpeg_bin,
             )
@@ -466,8 +538,8 @@ def build_timelapses(
                     "label": label,
                     "frames": len(valid_frames),
                     "fps": fps,
-                    "width": width,
-                    "height": height,
+                    "width": target_width,
+                    "height": target_height,
                     "duration": round(len(valid_frames) / fps, 3),
                     "bytes": target_mp4.stat().st_size,
                     "from": timestamps[0],
@@ -515,8 +587,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--cache", type=Path, help="Optional thumbnail/display cache dir."
     )
     parser.add_argument("--fps", type=int, default=4)
-    parser.add_argument("--width", type=int, default=1920)
-    parser.add_argument("--height", type=int, default=1280)
+    parser.add_argument(
+        "--width",
+        type=int,
+        default=0,
+        help="Target width (0 matches native photo width).",
+    )
+    parser.add_argument(
+        "--height",
+        type=int,
+        default=0,
+        help="Target height (0 matches native photo height).",
+    )
     parser.add_argument("--crf", type=int, default=20)
     parser.add_argument("--ffmpeg", default="ffmpeg")
     parser.add_argument("--force", action="store_true")
@@ -542,8 +624,8 @@ def main(argv: list[str] | None = None) -> int:
         args.output,
         cache_dir=args.cache,
         fps=args.fps,
-        width=args.width,
-        height=args.height,
+        width=args.width or None,
+        height=args.height or None,
         crf=args.crf,
         force=args.force,
         ffmpeg_bin=args.ffmpeg,
