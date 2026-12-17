@@ -85,6 +85,8 @@ class DepthSyncTest(unittest.TestCase):
             self.assertFalse(orphan.exists())
             first_depth = cache / "depth" / cache_key(first.name)
             self.assertTrue(first_depth.is_file())
+            with Image.open(first_depth) as saved_depth:
+                self.assertEqual(saved_depth.size, (64, 48))
 
             calls.clear()
             report2 = sync_depth_cache(cfg, estimator_factory=fake_factory)

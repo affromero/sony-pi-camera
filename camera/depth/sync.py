@@ -19,15 +19,17 @@ from pydantic.dataclasses import dataclass
 
 from camera.timelapse import IMAGE_SUFFIXES, cache_key, scan_photos
 
-DEPTH_MAX_DIM = 768
+DEPTH_MAX_DIM = 0
 DEPTH_QUALITY = 90
-DEPTH_SPEC = f"depthpro2-b-{DEPTH_MAX_DIM}x{DEPTH_QUALITY}"
+DEPTH_SPEC = f"depthpro2-b-native-x{DEPTH_QUALITY}"
 DEFAULT_MODEL_ID = "apple/DepthPro2-B"
 MIN_DEPTH_METERS = 0.5
 MIN_DISPARITY_SPAN = 1e-9
 LOW_PERCENTILE = 0.02
 HIGH_PERCENTILE = 0.98
 GAUSSIAN_BLUR_RADIUS = 1.0
+ROTATED_EXIF_ORIENTATIONS = {5, 6, 7, 8}
+EXIF_ORIENTATION_TAG = 274
 
 
 @dataclass(frozen=True, config=ConfigDict(extra="forbid"))
@@ -45,7 +47,7 @@ class DepthSyncConfig:
     photos_dir: Path
     cache_dir: Path
     model_id: str = DEFAULT_MODEL_ID
-    max_dim: int = Field(default=DEPTH_MAX_DIM, ge=64, le=2048)
+    max_dim: int = Field(default=DEPTH_MAX_DIM, ge=0, le=12000)
     force: bool = False
 
 
@@ -133,15 +135,37 @@ def normalize_depth_to_uint8(
     return Image.frombytes("L", (width, height), pixels)
 
 
-def _save_depth_jpeg(image: Image.Image, target: Path, max_dim: int) -> None:
-    """Resize, gently smooth, and atomically write a grayscale depth JPEG."""
+def _source_oriented_size(source: Path) -> tuple[int, int]:
+    """Return EXIF-oriented ``(width, height)`` of ``source``."""
+    with Image.open(source) as raw:
+        width, height = raw.size
+        exif = raw.getexif()
+        orientation = exif.get(EXIF_ORIENTATION_TAG, 1)
+    if (
+        isinstance(orientation, int)
+        and orientation in ROTATED_EXIF_ORIENTATIONS
+    ):
+        return (height, width)
+    return (width, height)
+
+
+def _save_depth_jpeg(
+    image: Image.Image,
+    target: Path,
+    max_dim: int,
+    target_size: tuple[int, int] | None = None,
+) -> None:
+    """Smooth, resize to native or capped size, and atomically write JPEG."""
     target.parent.mkdir(parents=True, exist_ok=True)
     rendered = image.copy()
-    rendered.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
     if GAUSSIAN_BLUR_RADIUS > 0.0:
         rendered = rendered.filter(
             ImageFilter.GaussianBlur(radius=GAUSSIAN_BLUR_RADIUS)
         )
+    if max_dim > 0:
+        rendered.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+    elif target_size is not None and rendered.size != target_size:
+        rendered = rendered.resize(target_size, Image.Resampling.BICUBIC)
     fd, tmp_name = tempfile.mkstemp(
         prefix=".tmp-depth-", suffix=".jpg", dir=target.parent
     )
@@ -207,7 +231,7 @@ def _build_depth_pro_2_estimator(
                 int(depth_tensor.shape[1]),
             )
             out_longest = max(out_h, out_w)
-            if out_longest > max_dim:
+            if max_dim > 0 and out_longest > max_dim:
                 down = max_dim / out_longest
                 target_h = max(1, round(out_h * down))
                 target_w = max(1, round(out_w * down))
@@ -260,9 +284,12 @@ def _render_pending_depths(
     failed = 0
     for source, target, rel_posix in pending:
         try:
+            target_size = (
+                _source_oriented_size(source) if max_dim == 0 else None
+            )
             depth_grid = estimator(source)
             depth_img = normalize_depth_to_uint8(depth_grid)
-            _save_depth_jpeg(depth_img, target, max_dim)
+            _save_depth_jpeg(depth_img, target, max_dim, target_size)
             generated += 1
         except (OSError, RuntimeError, ValueError) as exc:
             failed += 1
@@ -293,7 +320,8 @@ def sync_depth_cache(
     depth_dir = config.cache_dir / "depth"
     depth_dir.mkdir(parents=True, exist_ok=True)
     spec_path = depth_dir / ".spec"
-    spec_text = f"{config.model_id}:{config.max_dim}x{DEPTH_QUALITY}"
+    dim_label = "native" if config.max_dim == 0 else str(config.max_dim)
+    spec_text = f"{config.model_id}:{dim_label}x{DEPTH_QUALITY}"
     try:
         force = config.force or (
             spec_path.read_text(encoding="utf-8").strip() != spec_text

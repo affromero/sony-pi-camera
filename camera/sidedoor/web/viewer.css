@@ -378,6 +378,20 @@ button[type="submit"]:hover, #save-passkey:hover { background: #004fa8; }
   color: #15803d;
   cursor: pointer;
 }
+.photo-sd-btn {
+  border-color: #64748b55;
+  background: #64748b12;
+  color: #475569;
+}
+.photo-sd-btn:hover:not(:disabled) {
+  background: #64748b22;
+  border-color: #475569;
+}
+.photo-sd-btn[data-state="active"] {
+  border-color: #1e293b;
+  background: #1e293b;
+  color: #ffffff;
+}
 .photo-depth-btn {
   border-color: #0891b255;
   background: #0891b214;

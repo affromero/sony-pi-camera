@@ -1649,6 +1649,24 @@ dialog::backdrop {
   cursor: pointer;
 }
 
+.modal-sd-btn {
+  border-color: rgba(203, 213, 225, 0.35) !important;
+  background: rgba(255, 255, 255, 0.06) !important;
+  color: #d1d5db !important;
+}
+
+.modal-sd-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.16) !important;
+  border-color: rgba(255, 255, 255, 0.65) !important;
+  color: #ffffff !important;
+}
+
+.modal-sd-btn[data-state="active"] {
+  border-color: rgba(255, 255, 255, 0.65) !important;
+  background: rgba(255, 255, 255, 0.2) !important;
+  color: #ffffff !important;
+}
+
 .modal-depth-btn {
   border-color: rgba(103, 232, 249, 0.45) !important;
   background: rgba(34, 211, 238, 0.12) !important;
