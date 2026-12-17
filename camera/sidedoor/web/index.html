@@ -82,18 +82,25 @@
     </section>
     <dialog id="photo-dialog" aria-labelledby="photo-title">
       <div class="photo-dialog-header">
+        <span id="photo-counter" class="photo-dialog-counter" hidden></span>
         <h2 id="photo-title"></h2>
+        <span id="photo-resolution" class="photo-dialog-resolution" hidden></span>
+        <button id="photo-hd" class="photo-hd-btn" type="button" hidden title="Load full-resolution original photo"><span class="photo-hd-spinner" aria-hidden="true"></span><span class="photo-hd-label">HD</span></button>
         <a id="photo-download" title="Download the original photo file" download>Download</a>
         <form method="dialog"><button type="submit" title="Close this photo and return to the gallery" autofocus>Close</button></form>
       </div>
-      <div class="photo-dialog-image">
-        <img id="photo-full" alt="" hidden>
-        <div id="photo-loading" class="photo-loading" hidden>
-          <p id="photo-percent">Loading photo…</p>
-          <progress id="photo-progress" max="100" aria-label="Photo loading progress"></progress>
-          <p id="photo-bytes"></p>
+      <div class="photo-dialog-stage">
+        <button id="photo-prev" class="photo-nav-btn photo-nav-prev" type="button" aria-label="Previous photo" title="Previous photo (Left arrow)" hidden>‹</button>
+        <div class="photo-dialog-image">
+          <img id="photo-full" alt="" hidden>
+          <div id="photo-loading" class="photo-loading" hidden>
+            <p id="photo-percent">Loading photo…</p>
+            <progress id="photo-progress" max="100" aria-label="Photo loading progress"></progress>
+            <p id="photo-bytes"></p>
+          </div>
+          <p id="photo-status" role="status"></p>
         </div>
-        <p id="photo-status" role="status"></p>
+        <button id="photo-next" class="photo-nav-btn photo-nav-next" type="button" aria-label="Next photo" title="Next photo (Right arrow)" hidden>›</button>
       </div>
     </dialog>
     <noscript>Enable JavaScript to open the camera viewer.</noscript>

@@ -358,8 +358,92 @@ function fileSize(bytes) {
   return (bytes / 1000000).toFixed(1) + ' MB';
 }
 let originalRequest;
+let hdRequest;
+let visiblePhotos = [];
+let modalIndex = -1;
+let modalPhotoMeta = null;
 const photoCache = new Map();
 const photoCacheLifetime = 3 * 60 * 1000;
+function rasterMime(name, headerType) {
+  if (headerType && headerType.startsWith('image/')) return headerType;
+  const lower = name.toLowerCase();
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  return 'image/jpeg';
+}
+function storePhotoCache(cacheKey, blob, full) {
+  const entry = {blob, full, expires: Date.now() + photoCacheLifetime};
+  photoCache.delete(cacheKey);
+  photoCache.set(cacheKey, entry);
+  if (photoCache.size > 4) photoCache.delete(photoCache.keys().next().value);
+  setTimeout(() => {
+    if (photoCache.get(cacheKey)?.expires <= Date.now()) photoCache.delete(cacheKey);
+  }, photoCacheLifetime);
+}
+async function readResponseBlob(response, signal, onProgress, fallbackMime) {
+  const total = Number(response.headers.get('Content-Length'));
+  const reader = response.body.getReader();
+  const chunks = [];
+  let received = 0;
+  try {
+    while (true) {
+      const {done, value} = await reader.read();
+      if (signal.aborted || !$('photo-dialog').open) return null;
+      if (done) break;
+      chunks.push(value);
+      received += value.byteLength;
+      if (onProgress) onProgress(received, total);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return new Blob(chunks, {type: fallbackMime || response.headers.get('Content-Type')});
+}
+function setModalHdState(state, label = 'HD', title = '') {
+  const button = $('modal-hd');
+  if (!button) return;
+  if (state === 'hidden') {
+    button.hidden = true;
+    button.dataset.state = '';
+    button.disabled = true;
+    return;
+  }
+  button.hidden = false;
+  button.dataset.state = state;
+  button.disabled = state !== 'available';
+  button.setAttribute('aria-pressed', String(state === 'ready'));
+  button.title = title;
+  const text = button.querySelector('.modal-hd-label');
+  if (text) text.textContent = label;
+}
+function updateModalNav() {
+  const total = visiblePhotos.length;
+  const idx = modalName ? visiblePhotos.findIndex(item => item.name === modalName) : -1;
+  modalIndex = idx;
+  const prev = $('modal-prev');
+  const next = $('modal-next');
+  const counter = $('modal-counter');
+  const showNav = total > 1 && idx !== -1;
+  if (prev) {
+    prev.hidden = !showNav;
+    prev.disabled = !showNav || idx <= 0;
+  }
+  if (next) {
+    next.hidden = !showNav;
+    next.disabled = !showNav || idx >= total - 1;
+  }
+  if (counter) {
+    counter.hidden = !showNav;
+    counter.textContent = showNav ? `${idx + 1} / ${total}` : '';
+  }
+}
+function stepModalPhoto(delta) {
+  if (!$('photo-dialog').open || modalIndex === -1) return;
+  const targetIndex = modalIndex + delta;
+  if (targetIndex < 0 || targetIndex >= visiblePhotos.length) return;
+  const target = visiblePhotos[targetIndex];
+  void openPhoto(target.name, target.bytes, target.saved);
+}
 function photoProgress(received, total) {
   const bar = $('load-progress');
   if (total > 0) {
@@ -368,18 +452,87 @@ function photoProgress(received, total) {
     $('load-bytes').textContent = fileSize(received) + ' of ' + fileSize(total);
   } else {
     bar.removeAttribute('value');
-    $('load-percent').textContent = 'Loading original';
+    $('load-percent').textContent = 'Loading photo';
     $('load-bytes').textContent = fileSize(received);
+  }
+}
+async function loadOriginalPhoto() {
+  if (!modalPhotoMeta || hdRequest) return;
+  const {name, bytes, encoded, title, cacheKey, dims} = modalPhotoMeta;
+  const request = new AbortController();
+  hdRequest = request;
+  setModalHdState('loading', 'HD 0%', 'Loading full-resolution original…');
+  try {
+    const fullResponse = await api(`/api/photos/${encoded}`, {signal:request.signal});
+    const mime = rasterMime(name, fullResponse.headers.get('Content-Type'));
+    const fullBlob = await readResponseBlob(
+      fullResponse,
+      request.signal,
+      (received, total) => {
+        const expected = total > 0 ? total : bytes;
+        const pct = expected > 0 ? Math.min(99, Math.floor(received / expected * 100)) : 0;
+        setModalHdState('loading', expected > 0 ? `HD ${pct}%` : 'Loading HD…', 'Loading full-resolution original…');
+      },
+      mime,
+    );
+    if (!fullBlob || request.signal.aborted || !$('photo-dialog').open || modalName !== name) return;
+    const upgradedUrl = URL.createObjectURL(fullBlob);
+    const upgraded = new Image();
+    upgraded.src = upgradedUrl;
+    try {
+      await upgraded.decode();
+    } catch {
+      URL.revokeObjectURL(upgradedUrl);
+      throw new Error('decode failed');
+    }
+    if (request.signal.aborted || !$('photo-dialog').open || modalName !== name) {
+      URL.revokeObjectURL(upgradedUrl);
+      return;
+    }
+    const img = $('modal-photo');
+    const viewport = img.parentElement;
+    const wasZoomed = viewport.classList.contains('actual-size');
+    const oldWidth = img.naturalWidth || 1;
+    const oldHeight = img.naturalHeight || 1;
+    const centerX = wasZoomed ? (viewport.scrollLeft + viewport.clientWidth / 2) / oldWidth : 0.5;
+    const centerY = wasZoomed ? (viewport.scrollTop + viewport.clientHeight / 2) / oldHeight : 0.5;
+    const previousUrl = modalUrl;
+    modalUrl = upgradedUrl;
+    img.classList.remove('hd-revealed');
+    img.src = upgradedUrl;
+    void img.offsetWidth;
+    img.classList.add('hd-revealed');
+    if (previousUrl) URL.revokeObjectURL(previousUrl);
+    if (wasZoomed) {
+      viewport.scrollLeft = centerX * upgraded.naturalWidth - viewport.clientWidth / 2;
+      viewport.scrollTop = centerY * upgraded.naturalHeight - viewport.clientHeight / 2;
+    }
+    storePhotoCache(cacheKey, fullBlob, true);
+    $('modal-name').textContent = `${title} · ${upgraded.naturalWidth} × ${upgraded.naturalHeight} · Original`;
+    setModalHdState('ready', 'HD', `Full-resolution original (${upgraded.naturalWidth} × ${upgraded.naturalHeight})`);
+  } catch {
+    if (!request.signal.aborted && $('photo-dialog').open && modalName === name) {
+      setModalHdState('available', 'HD', `Retry loading full-resolution original (${fileSize(bytes)})`);
+      $('modal-name').textContent = `${title} · ${dims} · Preview`;
+    }
+  } finally {
+    if (hdRequest === request) hdRequest = null;
   }
 }
 async function openPhoto(name, bytes, saved) {
   $('modal-photo').parentElement.classList.remove('actual-size');
+  $('modal-photo').classList.remove('hd-revealed');
   $('modal-zoom').disabled = true;
   $('modal-zoom').textContent = '100%';
   originalRequest?.abort();
+  hdRequest?.abort();
+  hdRequest = null;
+  modalPhotoMeta = null;
+  setModalHdState('hidden');
   const request = new AbortController();
   originalRequest = request;
   modalName = name;
+  updateModalNav();
   const title = name.split('/').pop() + ' · ' + fileSize(bytes);
   $('modal-name').textContent = title;
   $('modal-status').hidden = true;
@@ -387,34 +540,23 @@ async function openPhoto(name, bytes, saved) {
   photoProgress(0, bytes);
   if (modalUrl) URL.revokeObjectURL(modalUrl);
   modalUrl = null;
-  $('modal-photo').removeAttribute('src'); $('photo-dialog').showModal();
+  $('modal-photo').removeAttribute('src');
+  if (!$('photo-dialog').open) $('photo-dialog').showModal();
   const img = $('modal-photo');
   const encoded = encodeURIComponent(name);
   const display = /\.(jpe?g|png|webp)$/i.test(name);
   const cacheKey = JSON.stringify([name, bytes, saved]);
   try {
     const cached = photoCache.get(cacheKey);
-    let blob = cached?.expires > Date.now() ? cached.blob : undefined;
+    const validCache = cached?.expires > Date.now() ? cached : undefined;
+    let blob = validCache?.blob;
+    let isFullOriginal = Boolean(validCache?.full);
     const cacheHit = Boolean(blob);
     if (!blob) {
       const response = await api(display ? `/api/photos/${encoded}?display=1` : `/api/thumbnail/${encoded}`, {signal:request.signal});
-      const total = Number(response.headers.get('Content-Length'));
-      const reader = response.body.getReader();
-      const chunks = [];
-      let received = 0;
-      try {
-        while (true) {
-          const {done, value} = await reader.read();
-          if (request.signal.aborted || !$('photo-dialog').open) return;
-          if (done) break;
-          chunks.push(value);
-          received += value.byteLength;
-          photoProgress(received, total);
-        }
-      } finally {
-        reader.releaseLock();
-      }
-      blob = new Blob(chunks, {type:response.headers.get('Content-Type')});
+      blob = await readResponseBlob(response, request.signal, photoProgress);
+      if (!blob) return;
+      isFullOriginal = !display || !sidedoor;
     }
     $('photo-loading').hidden = cacheHit;
     modalUrl = URL.createObjectURL(blob);
@@ -426,17 +568,22 @@ async function openPhoto(name, bytes, saved) {
       img.src = modalUrl;
     });
     if (request.signal.aborted || !$('photo-dialog').open) return;
-    if (!cacheHit) {
-      const entry = {blob, expires: Date.now() + photoCacheLifetime};
-      photoCache.delete(cacheKey);
-      photoCache.set(cacheKey, entry);
-      if (photoCache.size > 4) photoCache.delete(photoCache.keys().next().value);
-      setTimeout(() => {
-        if (photoCache.get(cacheKey)?.expires <= Date.now()) photoCache.delete(cacheKey);
-      }, photoCacheLifetime);
-    }
-    $('modal-name').textContent = title + ' · ' + (display ? img.naturalWidth + ' × ' + img.naturalHeight : 'Embedded preview');
+    if (!cacheHit) storePhotoCache(cacheKey, blob, isFullOriginal);
+    $('photo-loading').hidden = true;
+    const dims = `${img.naturalWidth} × ${img.naturalHeight}`;
+    const canUpgrade = display && sidedoor && !isFullOriginal;
+    $('modal-name').textContent = title + ' · ' + (!display
+      ? 'Embedded preview'
+      : canUpgrade ? `${dims} · Preview` : `${dims} · Original`);
     $('modal-zoom').disabled = false;
+    if (display && sidedoor) {
+      modalPhotoMeta = {name, bytes, encoded, title, cacheKey, dims};
+      if (canUpgrade) {
+        setModalHdState('available', 'HD', `Load full-resolution original (${fileSize(bytes)})`);
+      } else {
+        setModalHdState('ready', 'HD', `Full-resolution original (${dims})`);
+      }
+    }
   } catch {
     if (request.signal.aborted) return;
     $('modal-status').textContent = 'Preview unavailable. You can still download the original.';
@@ -446,8 +593,19 @@ async function openPhoto(name, bytes, saved) {
   }
 }
 $('photo-dialog').addEventListener('click', event => { if (event.target === $('photo-dialog')) $('photo-dialog').close(); });
-$('photo-dialog').addEventListener('close', () => { if ($('photo-dialog').open) return; originalRequest?.abort(); originalRequest = null; modalName = null; $('modal-photo').removeAttribute('src'); if (modalUrl) URL.revokeObjectURL(modalUrl); modalUrl = null; });
+$('photo-dialog').addEventListener('close', () => { if ($('photo-dialog').open) return; originalRequest?.abort(); originalRequest = null; hdRequest?.abort(); hdRequest = null; modalPhotoMeta = null; modalName = null; modalIndex = -1; setModalHdState('hidden'); $('modal-photo').removeAttribute('src'); if (modalUrl) URL.revokeObjectURL(modalUrl); modalUrl = null; });
 $('modal-close').onclick = () => $('photo-dialog').close();
+$('modal-hd').onclick = () => void loadOriginalPhoto();
+$('modal-prev').onclick = (event) => { event.stopPropagation(); stepModalPhoto(-1); };
+$('modal-next').onclick = (event) => { event.stopPropagation(); stepModalPhoto(1); };
+window.addEventListener('keydown', (event) => {
+  if (!$('photo-dialog').open || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target?.tagName)) return;
+  if (event.key === 'ArrowLeft') { event.preventDefault(); stepModalPhoto(-1); }
+  else if (event.key === 'ArrowRight') { event.preventDefault(); stepModalPhoto(1); }
+  else if (event.key === 'Home' && visiblePhotos.length > 1) { event.preventDefault(); stepModalPhoto(-modalIndex); }
+  else if (event.key === 'End' && visiblePhotos.length > 1) { event.preventDefault(); stepModalPhoto(visiblePhotos.length - 1 - modalIndex); }
+});
 function togglePhotoZoom(event) {
   if ($('modal-zoom').disabled) return;
   const img = $('modal-photo');
@@ -786,6 +944,8 @@ function renderPhotos(resetScroll = false) {
     return (!from || day >= from) && (!through || day <= through);
   });
   if ($('photo-sort').value === 'old') visible.reverse();
+  visiblePhotos = visible;
+  if ($('photo-dialog').open) updateModalNav();
   const grid = $('photos');
   const signature = JSON.stringify(visible);
   $('photos-message').textContent = visible.length ? '' : library.length ? 'No photos match these filters.' : 'No photos yet.';

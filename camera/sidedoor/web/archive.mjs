@@ -374,6 +374,8 @@ export function createArchive({
         label: typeof item.label === 'string' ? item.label : item.id,
         frames: Number.isInteger(item.frames) ? item.frames : 0,
         fps: Number.isFinite(item.fps) && item.fps > 0 ? item.fps : 4,
+        width: Number.isInteger(item.width) && item.width > 0 ? item.width : null,
+        height: Number.isInteger(item.height) && item.height > 0 ? item.height : null,
         duration: Number.isFinite(item.duration) ? item.duration : 0,
         bytes: Number.isInteger(item.bytes) ? item.bytes : 0,
         from: Number.isInteger(item.from) ? item.from : null,

@@ -110,6 +110,8 @@ class TimelapseTest(unittest.TestCase):
             )
             by_id = {s["id"]: s for s in manifest["streams"]}
             self.assertEqual(by_id["sunrise"]["frames"], 2)
+            self.assertEqual(by_id["sunrise"]["width"], 1920)
+            self.assertEqual(by_id["sunrise"]["height"], 1280)
             self.assertEqual(by_id["sunset"]["frames"], 2)
             self.assertEqual(by_id["sun"]["frames"], 2)
             self.assertEqual(by_id["sun"]["label"], "Sun angle")

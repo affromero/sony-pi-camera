@@ -304,22 +304,30 @@
   <dialog id="photo-dialog">
     <div class="modal">
       <div class="modal-bar">
-        <span id="modal-name"></span>
+        <div class="modal-title-group">
+          <span id="modal-counter" class="modal-counter" hidden></span>
+          <span id="modal-name"></span>
+        </div>
         <div>
+          <button type="button" id="modal-hd" class="modal-hd-btn" hidden title="Load full-resolution original photo"><span class="modal-hd-spinner" aria-hidden="true"></span><span class="modal-hd-label">HD</span></button>
           <button id="modal-zoom" disabled>100%</button>
           <button id="modal-download">Download</button>
           <button id="modal-delete">Delete</button>
           <button id="modal-close" aria-label="Close">✕</button>
         </div>
       </div>
-      <div class="modal-image">
-        <img id="modal-photo" alt="">
-        <div id="photo-loading">
-          <strong id="load-percent"></strong>
-          <progress id="load-progress" max="100" aria-label="Original photo download"></progress>
-          <small id="load-bytes"></small>
+      <div class="modal-stage">
+        <button type="button" id="modal-prev" class="modal-nav-btn modal-nav-prev" aria-label="Previous photo" title="Previous photo (Left arrow)" hidden>‹</button>
+        <div class="modal-image">
+          <img id="modal-photo" alt="">
+          <div id="photo-loading">
+            <strong id="load-percent"></strong>
+            <progress id="load-progress" max="100" aria-label="Original photo download"></progress>
+            <small id="load-bytes"></small>
+          </div>
+          <p id="modal-status" role="status" hidden></p>
         </div>
-        <p id="modal-status" role="status" hidden></p>
+        <button type="button" id="modal-next" class="modal-nav-btn modal-nav-next" aria-label="Next photo" title="Next photo (Right arrow)" hidden>›</button>
       </div>
     </div>
   </dialog>

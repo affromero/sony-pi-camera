@@ -312,3 +312,48 @@ test('seeking works cleanly across sunrise, sunset, and all switches even before
   assert.ok(Math.abs(video.currentTime - (2.05 / 4)) < 1e-6);
   assert.match(counter.textContent, /3 \/ 27$/);
 });
+
+test('timelapse displays stream resolution and coalesces rapid seeks while seeking', async (t) => {
+  const manifest = {
+    updatedAt: 1797378118,
+    streams: [
+      { ...SAMPLE_MANIFEST.streams[0], width: 1920, height: 1280 },
+      { ...SAMPLE_MANIFEST.streams[1], width: 1920, height: 1280 },
+    ],
+  };
+  const { section, player } = setupEnvironment(t, manifest);
+  await player.refresh();
+
+  const meta = section.querySelector('.timelapse-meta');
+  assert.match(meta.textContent, /1920 × 1280/);
+
+  const counts = section.querySelectorAll('.timelapse-tab-count').map((node) => node.textContent);
+  assert.deepEqual(counts, ['16', '11']);
+
+  const video = section.querySelector('video');
+  const range = section.querySelector('input');
+  video.readyState = 4;
+  video.duration = 4.0;
+  video.videoWidth = 1920;
+  video.videoHeight = 1280;
+  video.dispatch('loadedmetadata');
+  assert.match(meta.textContent, /1920 × 1280/);
+
+  // First scrub sets currentTime; while video.seeking is true, rapid drags coalesce cleanly.
+  range.value = '4';
+  range.dispatch('input');
+  assert.ok(Math.abs(video.currentTime - (4.05 / 4)) < 1e-6);
+
+  video.seeking = true;
+  range.value = '8';
+  range.dispatch('input');
+  range.value = '14';
+  range.dispatch('input');
+  // In-flight seek was not interrupted yet.
+  assert.ok(Math.abs(video.currentTime - (4.05 / 4)) < 1e-6);
+
+  // When the in-flight seek finishes, the latest queued frame (14) applies immediately.
+  video.seeking = false;
+  video.dispatch('seeked');
+  assert.ok(Math.abs(video.currentTime - (14.05 / 4)) < 1e-6);
+});

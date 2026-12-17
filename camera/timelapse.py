@@ -466,6 +466,8 @@ def build_timelapses(
                     "label": label,
                     "frames": len(valid_frames),
                     "fps": fps,
+                    "width": width,
+                    "height": height,
                     "duration": round(len(valid_frames) / fps, 3),
                     "bytes": target_mp4.stat().st_size,
                     "from": timestamps[0],

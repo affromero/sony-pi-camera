@@ -1563,6 +1563,22 @@ dialog::backdrop {
   gap: 12px;
 }
 
+.modal-title-group {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.modal-counter {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #c7cbd3;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .modal-bar button {
   border: 0;
   background: none;
@@ -1578,6 +1594,117 @@ dialog::backdrop {
 
 .modal-bar #modal-delete {
   color: #ff9f99;
+}
+
+.modal-hd-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px !important;
+  border: 1px solid rgba(138, 191, 255, 0.45) !important;
+  border-radius: 999px !important;
+  background: rgba(138, 191, 255, 0.14) !important;
+  color: #9ecbff !important;
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+  transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
+}
+
+.modal-hd-btn:hover:not(:disabled) {
+  background: rgba(138, 191, 255, 0.26) !important;
+  border-color: rgba(138, 191, 255, 0.8) !important;
+  color: #ffffff !important;
+}
+
+.modal-hd-btn[data-state="loading"] {
+  cursor: wait;
+  border-color: rgba(138, 191, 255, 0.65) !important;
+  color: #d6e9ff !important;
+}
+
+.modal-hd-btn[data-state="ready"] {
+  border-color: rgba(103, 236, 137, 0.48) !important;
+  background: rgba(103, 236, 137, 0.14) !important;
+  color: #8bf3a5 !important;
+  cursor: default;
+}
+
+.modal-hd-spinner {
+  display: none;
+  width: 12px;
+  height: 12px;
+  border: 2px solid rgba(255, 255, 255, 0.25);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: modal-hd-spin 700ms linear infinite;
+}
+
+.modal-hd-btn[data-state="loading"] .modal-hd-spinner {
+  display: inline-block;
+}
+
+@keyframes modal-hd-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes modal-hd-reveal {
+  0% { filter: blur(1.5px) brightness(1.06); }
+  100% { filter: none; }
+}
+
+.modal-image img.hd-revealed {
+  animation: modal-hd-reveal 320ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .modal-hd-spinner,
+  .modal-image img.hd-revealed {
+    animation: none;
+  }
+}
+
+.modal-stage {
+  position: relative;
+}
+
+.modal-nav-btn {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 5;
+  width: 42px;
+  height: 42px;
+  display: grid;
+  place-items: center;
+  padding: 0 0 2px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 50%;
+  background: rgba(20, 21, 24, 0.78);
+  color: #f2f2f2;
+  font-size: 26px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
+}
+
+.modal-nav-prev {
+  left: 14px;
+}
+
+.modal-nav-next {
+  right: 14px;
+}
+
+.modal-nav-btn:hover:not(:disabled) {
+  background: rgba(45, 48, 56, 0.94);
+  border-color: rgba(255, 255, 255, 0.36);
+}
+
+.modal-nav-btn:disabled {
+  opacity: 0.25;
+  cursor: default;
 }
 
 .modal-image {
