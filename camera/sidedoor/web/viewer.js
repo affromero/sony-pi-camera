@@ -31,6 +31,11 @@ const previewSleep = byId('preview-sleep');
 const photoDialog = byId('photo-dialog');
 const photoFull = byId('photo-full');
 const photoStatus = byId('photo-status');
+const photoPrev = byId('photo-prev');
+const photoNext = byId('photo-next');
+const photoCounter = byId('photo-counter');
+const photoResolution = byId('photo-resolution');
+const photoHd = byId('photo-hd');
 const photoLoading = byId('photo-loading');
 const photoProgress = byId('photo-progress');
 const timelapse = mountTimelapse(byId('timelapse'), { onUnauthorized: () => locked() });
@@ -398,35 +403,181 @@ function showPhotoProgress(received, total, complete = false) {
   }
 }
 
+let visiblePhotos = [];
+let activePhotoName = null;
+let activePhotoIndex = -1;
+let photoHdRequest;
+let activePhotoMeta = null;
+
+function setPhotoHdState(state, label = 'HD', title = '') {
+  if (!photoHd) return;
+  if (state === 'hidden') {
+    photoHd.hidden = true;
+    photoHd.dataset.state = '';
+    photoHd.disabled = true;
+    return;
+  }
+  photoHd.hidden = false;
+  photoHd.dataset.state = state;
+  photoHd.disabled = state !== 'available';
+  photoHd.setAttribute('aria-pressed', String(state === 'ready'));
+  photoHd.title = title;
+  const text = photoHd.querySelector('.photo-hd-label');
+  if (text) text.textContent = label;
+}
+
+function rasterMime(name, headerType) {
+  if (headerType && headerType.startsWith('image/')) return headerType;
+  const lower = name.toLowerCase();
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  return 'image/jpeg';
+}
+
+function storePhotoCache(cacheKey, blob, full) {
+  const entry = { blob, full, expires: Date.now() + photoCacheLifetime };
+  photoCache.delete(cacheKey);
+  photoCache.set(cacheKey, entry);
+  if (photoCache.size > 4) photoCache.delete(photoCache.keys().next().value);
+  setTimeout(() => {
+    if (photoCache.get(cacheKey)?.expires <= Date.now()) photoCache.delete(cacheKey);
+  }, photoCacheLifetime);
+}
+
+function updatePhotoDialogNav() {
+  const total = visiblePhotos.length;
+  const idx = activePhotoName ? visiblePhotos.findIndex((item) => item.name === activePhotoName) : -1;
+  activePhotoIndex = idx;
+  const show = total > 1 && idx !== -1;
+  if (photoPrev) {
+    photoPrev.hidden = !show;
+    photoPrev.disabled = !show || idx <= 0;
+  }
+  if (photoNext) {
+    photoNext.hidden = !show;
+    photoNext.disabled = !show || idx >= total - 1;
+  }
+  if (photoCounter) {
+    photoCounter.hidden = !show;
+    photoCounter.textContent = show ? `${idx + 1} / ${total}` : '';
+  }
+}
+
+function stepPhotoDialog(delta) {
+  if (!photoDialog.open || activePhotoIndex === -1) return;
+  const targetIndex = activePhotoIndex + delta;
+  if (targetIndex < 0 || targetIndex >= visiblePhotos.length) return;
+  const target = visiblePhotos[targetIndex];
+  void openPhoto(target.name, encodeURIComponent(target.name), target.bytes, target.saved);
+}
+
 function clearPhoto() {
   photoRequest?.abort();
   photoRequest = undefined;
+  photoHdRequest?.abort();
+  photoHdRequest = undefined;
+  activePhotoMeta = null;
+  setPhotoHdState('hidden');
+  photoFull.classList.remove('hd-revealed');
   photoFull.removeAttribute('src');
   photoFull.hidden = true;
   if (photoUrl) URL.revokeObjectURL(photoUrl);
   photoUrl = undefined;
 }
 
+async function loadOriginalViewerPhoto() {
+  if (!activePhotoMeta || photoHdRequest) return;
+  const { name, encoded, bytes, cacheKey, dims } = activePhotoMeta;
+  const request = new AbortController();
+  photoHdRequest = request;
+  setPhotoHdState('loading', 'HD 0%', 'Loading full-resolution original…');
+  try {
+    const fullResponse = await fetch('/download/' + encoded, { signal: request.signal });
+    if (request.signal.aborted || !photoDialog.open || activePhotoName !== name) return;
+    if (fullResponse.status === 401) return locked();
+    if (!fullResponse.ok || !fullResponse.body) throw new Error('Original unavailable');
+    const encoding = fullResponse.headers.get('Content-Encoding');
+    const length = !encoding || encoding === 'identity' ? Number(fullResponse.headers.get('Content-Length')) : 0;
+    const total = length || bytes;
+    let received = 0;
+    const chunks = [];
+    const reader = fullResponse.body.getReader();
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (request.signal.aborted || !photoDialog.open || activePhotoName !== name) return;
+        if (done) break;
+        chunks.push(value);
+        received += value.byteLength;
+        const pct = total > 0 ? Math.min(99, Math.floor(received / total * 100)) : 0;
+        setPhotoHdState('loading', total > 0 ? `HD ${pct}%` : 'Loading HD…', 'Loading full-resolution original…');
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const fullBlob = new Blob(chunks, { type: rasterMime(name, fullResponse.headers.get('Content-Type')) });
+    const upgradedUrl = URL.createObjectURL(fullBlob);
+    const upgraded = new Image();
+    upgraded.src = upgradedUrl;
+    try {
+      await upgraded.decode();
+    } catch {
+      URL.revokeObjectURL(upgradedUrl);
+      throw new Error('decode failed');
+    }
+    if (request.signal.aborted || !photoDialog.open || activePhotoName !== name) {
+      URL.revokeObjectURL(upgradedUrl);
+      return;
+    }
+    const previousUrl = photoUrl;
+    photoUrl = upgradedUrl;
+    photoFull.classList.remove('hd-revealed');
+    photoFull.src = upgradedUrl;
+    void photoFull.offsetWidth;
+    photoFull.classList.add('hd-revealed');
+    if (previousUrl) URL.revokeObjectURL(previousUrl);
+    storePhotoCache(cacheKey, fullBlob, true);
+    const fullDims = `${upgraded.naturalWidth} × ${upgraded.naturalHeight}`;
+    if (photoResolution) photoResolution.textContent = `${fullDims} · Original`;
+    setPhotoHdState('ready', 'HD', `Full-resolution original (${fullDims})`);
+  } catch {
+    if (!request.signal.aborted && photoDialog.open && activePhotoName === name) {
+      setPhotoHdState('available', 'HD', `Retry loading full-resolution original (${fileSize(bytes)})`);
+      if (photoResolution) photoResolution.textContent = `${dims} · Preview`;
+    }
+  } finally {
+    if (photoHdRequest === request) photoHdRequest = undefined;
+  }
+}
+
 async function openPhoto(name, encoded, bytes, saved) {
   clearPhoto();
   const request = new AbortController();
   photoRequest = request;
+  activePhotoName = name;
+  updatePhotoDialogNav();
   const original = /\.(jpe?g|png|webp)$/i.test(name);
   byId('photo-title').textContent = name.split('/').at(-1);
+  if (photoResolution) {
+    photoResolution.hidden = true;
+    photoResolution.textContent = '';
+  }
   byId('photo-download').href = '/download/' + encoded;
   photoFull.alt = name.split('/').at(-1);
   photoStatus.textContent = '';
   photoLoading.hidden = false;
   showPhotoProgress(0, original ? bytes : 0);
-  photoDialog.showModal();
+  if (!photoDialog.open) photoDialog.showModal();
   void refreshPreview();
   const cacheKey = JSON.stringify([name, bytes, saved]);
   try {
     const cached = photoCache.get(cacheKey);
-    let blob = cached?.expires > Date.now() ? cached.blob : undefined;
+    const validCache = cached?.expires > Date.now() ? cached : undefined;
+    let blob = validCache?.blob;
+    let isFullOriginal = Boolean(validCache?.full);
     const cacheHit = Boolean(blob);
     if (!blob) {
-      const response = await fetch((original ? '/photo/' : '/thumbnail/') + encoded, {signal: request.signal});
+      const response = await fetch((original ? '/photo/' : '/thumbnail/') + encoded, { signal: request.signal });
       if (request.signal.aborted || !photoDialog.open) return;
       if (response.status === 401) return locked();
       if (!response.ok) throw new Error('Photo request failed');
@@ -439,7 +590,7 @@ async function openPhoto(name, encoded, bytes, saved) {
       const reader = response.body.getReader();
       try {
         for (;;) {
-          const {done, value} = await reader.read();
+          const { done, value } = await reader.read();
           if (request.signal.aborted || !photoDialog.open) return;
           if (done) break;
           chunks.push(value);
@@ -450,27 +601,35 @@ async function openPhoto(name, encoded, bytes, saved) {
         reader.releaseLock();
       }
       showPhotoProgress(received, total, true);
-      blob = new Blob(chunks, {type: response.headers.get('Content-Type')});
+      blob = new Blob(chunks, { type: response.headers.get('Content-Type') });
+      isFullOriginal = !original;
     }
     photoLoading.hidden = cacheHit;
     photoUrl = URL.createObjectURL(blob);
     await new Promise((resolve, reject) => {
       const signal = request.signal;
-      photoFull.addEventListener('load', resolve, {once:true, signal});
-      photoFull.addEventListener('error', reject, {once:true, signal});
-      signal.addEventListener('abort', resolve, {once:true});
+      photoFull.addEventListener('load', resolve, { once: true, signal });
+      photoFull.addEventListener('error', reject, { once: true, signal });
+      signal.addEventListener('abort', resolve, { once: true });
       photoFull.src = photoUrl;
     });
     if (request.signal.aborted || !photoDialog.open) return;
     photoFull.hidden = false;
-    if (!cacheHit) {
-      const entry = {blob, expires: Date.now() + photoCacheLifetime};
-      photoCache.delete(cacheKey);
-      photoCache.set(cacheKey, entry);
-      if (photoCache.size > 4) photoCache.delete(photoCache.keys().next().value);
-      setTimeout(() => {
-        if (photoCache.get(cacheKey)?.expires <= Date.now()) photoCache.delete(cacheKey);
-      }, photoCacheLifetime);
+    photoLoading.hidden = true;
+    if (!cacheHit) storePhotoCache(cacheKey, blob, isFullOriginal);
+    const dims = `${photoFull.naturalWidth} × ${photoFull.naturalHeight}`;
+    const canUpgrade = original && !isFullOriginal;
+    if (photoResolution && original) {
+      photoResolution.hidden = false;
+      photoResolution.textContent = canUpgrade ? `${dims} · Preview` : `${dims} · Original`;
+    }
+    if (original) {
+      activePhotoMeta = { name, encoded, bytes, cacheKey, dims };
+      if (canUpgrade) {
+        setPhotoHdState('available', 'HD', `Load full-resolution original (${fileSize(bytes)})`);
+      } else {
+        setPhotoHdState('ready', 'HD', `Full-resolution original (${dims})`);
+      }
     }
   } catch {
     if (!request.signal.aborted)
@@ -483,11 +642,39 @@ async function openPhoto(name, encoded, bytes, saved) {
 photoDialog.addEventListener('close', () => {
   if (photoDialog.open) return;
   clearPhoto();
+  activePhotoName = null;
+  activePhotoIndex = -1;
   byId('photo-download').removeAttribute('href');
   void refreshPreview();
 });
 photoDialog.addEventListener('click', (event) => {
   if (event.target === photoDialog) photoDialog.close();
+});
+photoHd?.addEventListener('click', () => void loadOriginalViewerPhoto());
+photoPrev?.addEventListener('click', (event) => {
+  event.stopPropagation();
+  stepPhotoDialog(-1);
+});
+photoNext?.addEventListener('click', (event) => {
+  event.stopPropagation();
+  stepPhotoDialog(1);
+});
+window.addEventListener('keydown', (event) => {
+  if (!photoDialog.open || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target?.tagName)) return;
+  if (event.key === 'ArrowLeft') {
+    event.preventDefault();
+    stepPhotoDialog(-1);
+  } else if (event.key === 'ArrowRight') {
+    event.preventDefault();
+    stepPhotoDialog(1);
+  } else if (event.key === 'Home' && visiblePhotos.length > 1) {
+    event.preventDefault();
+    stepPhotoDialog(-activePhotoIndex);
+  } else if (event.key === 'End' && visiblePhotos.length > 1) {
+    event.preventDefault();
+    stepPhotoDialog(visiblePhotos.length - 1 - activePhotoIndex);
+  }
 });
 
 async function fetchThumbnailUrl(encoded, key) {
@@ -558,6 +745,8 @@ function renderPhotos({ resetScroll = false } = {}) {
     }
   }
   const filtered = filterAndSortPhotos(allPhotos, { kind: activePhotoKind, from, through, sort });
+  visiblePhotos = filtered;
+  if (photoDialog.open) updatePhotoDialogNav();
   const isFiltered = activePhotoKind !== 'all' || Boolean(from || through) || sort !== 'new';
   if (photosToolbar) photosToolbar.hidden = allPhotos.length === 0;
   if (photosReset) photosReset.hidden = !isFiltered;
