@@ -201,9 +201,11 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
 }
 
-.preview-sleep-row input {
+.admin-form .preview-sleep-row input {
   width: 5.5rem;
   flex: 0 0 auto;
   font-variant-numeric: tabular-nums;
