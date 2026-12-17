@@ -339,6 +339,22 @@ export function createArchive({
     });
   }
 
+  async function depth(name) {
+    if (!cacheDir) return null;
+    const sourcePath = await resolveSafeFile(photosDir, name);
+    if (!sourcePath) return null;
+    const depthPath = join(cacheDir, 'depth', cacheKey(name));
+    const opened = await openRegular(depthPath);
+    if (!opened) return null;
+    try {
+      return await opened.handle.readFile();
+    } catch {
+      return null;
+    } finally {
+      await opened.handle.close().catch(() => {});
+    }
+  }
+
   async function remove(name) {
     const sourcePath = await resolveSafeFile(photosDir, name);
     if (sourcePath) await unlink(sourcePath).catch(() => {});
@@ -349,6 +365,7 @@ export function createArchive({
       }
       await unlink(join(cacheDir, 'thumbs', key)).catch(() => {});
       await unlink(join(cacheDir, 'display', key)).catch(() => {});
+      await unlink(join(cacheDir, 'depth', key)).catch(() => {});
     }
   }
 
@@ -514,6 +531,7 @@ export function createArchive({
     hasTimelapse: Boolean(timelapseDir),
     list,
     thumbnail,
+    depth,
     display,
     download,
     remove,

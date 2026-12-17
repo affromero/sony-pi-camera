@@ -232,11 +232,17 @@ export function createCamera({ port, cameraToken, upstream: upstreamUrl, archive
     return archive.timelapsePoster(id, response);
   }
 
+  async function depth(name) {
+    if (archive?.hasPhotos) return archive.depth(name);
+    return null;
+  }
+
   return {
     preview,
     download,
     json,
     thumbnail,
+    depth,
     cameraControl,
     timelapseManifest,
     streamTimelapse,

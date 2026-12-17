@@ -110,8 +110,9 @@ class TimelapseTest(unittest.TestCase):
             )
             by_id = {s["id"]: s for s in manifest["streams"]}
             self.assertEqual(by_id["sunrise"]["frames"], 2)
-            self.assertEqual(by_id["sunrise"]["width"], 1920)
-            self.assertEqual(by_id["sunrise"]["height"], 1280)
+            # Default width/height match native photo dimensions (640x426).
+            self.assertEqual(by_id["sunrise"]["width"], 640)
+            self.assertEqual(by_id["sunrise"]["height"], 426)
             self.assertEqual(by_id["sunset"]["frames"], 2)
             self.assertEqual(by_id["sun"]["frames"], 2)
             self.assertEqual(by_id["sun"]["label"], "Sun angle")
@@ -182,3 +183,40 @@ class TimelapseTest(unittest.TestCase):
             self.assertEqual(
                 [s["id"] for s in saved["streams"]], ["sunrise", "sun", "all"]
             )
+
+    def test_full_res_timelapse_uses_original_high_res_frames(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            photos = root / "photos"
+            cache = root / "cache"
+            output = root / "timelapse"
+            photos.mkdir()
+
+            p1 = photos / "20261216-134848-11111111-sun.jpg"
+            p2 = photos / "20261216-214338-22222222-sun.jpg"
+            make_jpeg(p1, (3000, 2000))
+            make_jpeg(p2, (3000, 2000))
+
+            concat_contents: list[str] = []
+
+            def fake_ffmpeg(cmd, **_kwargs):
+                concat_path = Path(cmd[cmd.index("-i") + 1])
+                concat_contents.append(concat_path.read_text(encoding="utf-8"))
+                Path(cmd[-1]).write_bytes(b"fake-highres-mp4")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            with mock.patch.object(
+                timelapse.subprocess, "run", side_effect=fake_ffmpeg
+            ):
+                manifest = timelapse.build_timelapses(
+                    photos, output, cache_dir=cache, fps=4
+                )
+
+            by_id = {s["id"]: s for s in manifest["streams"]}
+            self.assertEqual(by_id["sun"]["width"], 3000)
+            self.assertEqual(by_id["sun"]["height"], 2000)
+            # Full-res frames (> DISPLAY_MAX_DIM) read directly from photos,
+            # not the 2048px display proxy.
+            self.assertTrue(concat_contents)
+            self.assertIn(str(p1.resolve()), concat_contents[0])
+            self.assertNotIn(str(cache.resolve()), concat_contents[0])

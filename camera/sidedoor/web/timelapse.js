@@ -45,6 +45,7 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     step: '1',
     value: '0',
     'aria-label': 'Timelapse timeline',
+    title: 'Drag to scrub through timelapse frames',
   });
   const counter = el('span', { className: 'timelapse-counter' });
   const scrubber = el('div', { className: 'timelapse-scrubber' }, range, counter);
@@ -110,7 +111,7 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
   let requestSeq = 0;
   let blobAbort = null;
   const blobCache = new Map();
-  const MAX_BLOB_BYTES = 64_000_000;
+  const MAX_BLOB_BYTES = 128_000_000;
 
   function clearBlobCache() {
     blobAbort?.abort();
@@ -205,14 +206,18 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
 
   function updatePlayButton() {
     playButton.textContent = video.paused ? 'Play' : 'Pause';
+    playButton.title = video.paused ? 'Play the timelapse video' : 'Pause the timelapse video';
   }
 
   function updateDownloadLink(stream) {
     if (!stream) return;
     const fpsText = selectedFpsValue();
+    const w = video.videoWidth || stream.width || 0;
+    const h = video.videoHeight || stream.height || 0;
+    const resText = w > 0 && h > 0 ? ` (${w} × ${h})` : '';
     downloadLink.href = `/timelapse/${stream.id}/download?fps=${encodeURIComponent(fpsText)}`;
     downloadLink.download = `timelapse-${stream.id}-${fpsText}fps.mp4`;
-    downloadLink.title = `Download this timelapse video at ${fpsText} fps`;
+    downloadLink.title = `Download the currently selected ${stream.label} timelapse MP4 at ${fpsText} fps${resText}`;
   }
 
   function applySpeed() {
@@ -338,11 +343,15 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
   function renderTabs() {
     tabs.hidden = streams.length <= 1;
     tabs.replaceChildren(...streams.map((stream) => {
+      const span = stream.from && stream.to
+        ? `, ${shortDate.format(stream.from * 1000)} to ${shortDate.format(stream.to * 1000)}`
+        : '';
       const button = el('button', {
         type: 'button',
         className: 'timelapse-tab',
         'data-stream': stream.id,
         'aria-pressed': String(stream.id === activeId),
+        title: `View ${stream.label} timelapse (${stream.frames} ${stream.frames === 1 ? 'frame' : 'frames'}${span})`,
       },
         el('span', { className: 'timelapse-dot', 'aria-hidden': 'true' }),
         stream.label,
@@ -483,7 +492,8 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
       return;
     }
     if (!streams.some((item) => item.id === activeId)) {
-      activeId = streams[0].id;
+      const best = [...streams].sort((a, b) => (b.to ?? 0) - (a.to ?? 0) || b.frames - a.frames)[0];
+      activeId = best.id;
     }
     section.hidden = false;
     renderTabs();

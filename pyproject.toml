@@ -122,6 +122,7 @@ ignore = [
     "RUF", "S", "SIM", "SLF", "T", "TRY",
 ]
 "tests/test_capture_hook*.py" = ["INP001", "PLR2004", "S101"]
+"tests/test_depth_sync.py" = ["INP001", "PLR2004"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
