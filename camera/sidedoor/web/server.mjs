@@ -30,6 +30,14 @@ const assets = new Map(await Promise.all([
   ['/viewer.js', 'viewer.js', 'text/javascript; charset=utf-8'],
   ['/timelapse.css', 'timelapse.css', 'text/css; charset=utf-8'],
   ['/timelapse.js', 'timelapse.js', 'text/javascript; charset=utf-8'],
+  ['/lottie-controls.js', 'lottie-controls.js', 'text/javascript; charset=utf-8'],
+  ['/vendor/lottie_light.min.js', 'vendor/lottie_light.min.js', 'text/javascript; charset=utf-8'],
+  ['/lottie/toggle-switch.json', 'lottie/toggle-switch.json', 'application/json; charset=utf-8'],
+  ['/lottie/toggle-switch-emerald.json', 'lottie/toggle-switch-emerald.json', 'application/json; charset=utf-8'],
+  ['/lottie/toggle-switch-indigo.json', 'lottie/toggle-switch-indigo.json', 'application/json; charset=utf-8'],
+  ['/lottie/play-pause.json', 'lottie/play-pause.json', 'application/json; charset=utf-8'],
+  ['/lottie/loop-icon.json', 'lottie/loop-icon.json', 'application/json; charset=utf-8'],
+  ['/lottie/loading-spinner.json', 'lottie/loading-spinner.json', 'application/json; charset=utf-8'],
   ['/photo-filter.js', 'photo-filter.js', 'text/javascript; charset=utf-8'],
   ['/request.js', 'request.js', 'text/javascript; charset=utf-8'],
 ].map(async ([path, file, type]) =>
@@ -350,7 +358,10 @@ export async function createViewer({
     const timelapseDownload = request.method === 'GET' &&
       /^\/timelapse\/(sunrise|sunset|sun|all)(?:\/(flow|flow-clean)\/download|(?:\/(clean))?\/download(?:\?fps=(0\.5|1|3|5|10))?)$/.exec(path);
     if (guest && !(request.method === 'GET' && (
-      ['/', '/viewer.css', '/viewer.js', '/timelapse.css', '/timelapse.js', '/photo-filter.js', '/request.js',
+      ['/', '/viewer.css', '/viewer.js', '/timelapse.css', '/timelapse.js', '/lottie-controls.js',
+        '/vendor/lottie_light.min.js', '/lottie/toggle-switch.json', '/lottie/toggle-switch-emerald.json',
+        '/lottie/toggle-switch-indigo.json', '/lottie/play-pause.json', '/lottie/loop-icon.json',
+        '/lottie/loading-spinner.json', '/photo-filter.js', '/request.js',
         '/session', '/photos', '/stream', '/timelapse'].includes(path) ||
       (!lan && path === '/passkey-client.js') ||
       photoRoute ||
@@ -401,7 +412,7 @@ export async function createViewer({
           "script-src 'self' https://cdn.jsdelivr.net; style-src 'self' https://cdn.jsdelivr.net");
         const menu = await readFile(new URL('admin-menu.html', import.meta.url), 'utf8');
         content = content.replace('<body>', '<body data-sidedoor>')
-          .replace('</head>', '<link rel="stylesheet" href="/admin.css"><link rel="stylesheet" href="/timelapse.css"><script type="module" src="/admin.js"></script></head>')
+          .replace('</head>', '<link rel="stylesheet" href="/admin.css"><link rel="stylesheet" href="/timelapse.css"><script defer src="/vendor/lottie_light.min.js"></script><script type="module" src="/admin.js"></script></head>')
           .replace('<!-- camera-administration -->', menu);
       }
       return send(response, 200, content, type);

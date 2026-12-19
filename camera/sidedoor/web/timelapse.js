@@ -1,3 +1,5 @@
+import { mountLottieLoop, mountLottiePulse, mountLottieToggle } from './lottie-controls.js';
+
 const shortDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
 const frameStamp = new Intl.DateTimeFormat(undefined, {
   month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit',
@@ -48,12 +50,18 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     textContent: 'Flow',
     title: 'Smooth video-diffusion transitions between consecutive photos',
   });
+  const modeLottieEl = el('button', {
+    type: 'button',
+    className: 'timelapse-lottie-switch',
+    'aria-label': 'Toggle between Raw and Flow playback mode',
+    title: 'Toggle between Raw stills and Flow transitions',
+  });
   const modeSwitch = el('div', {
     className: 'timelapse-mode timelapse-segmented',
     role: 'group',
     'aria-label': 'Timelapse playback mode',
     'data-selected': '0',
-  }, rawModeButton, flowModeButton);
+  }, rawModeButton, modeLottieEl, flowModeButton);
   modeSwitch.hidden = true;
   const trafficOnButton = el('button', {
     type: 'button',
@@ -71,12 +79,18 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     textContent: 'No traffic',
     title: 'Remove cars and trucks with SAM 3.1 clean plates',
   });
+  const trafficLottieEl = el('button', {
+    type: 'button',
+    className: 'timelapse-lottie-switch',
+    'aria-label': 'Toggle vehicle removal',
+    title: 'Toggle between Traffic and No traffic',
+  });
   const trafficSwitch = el('div', {
     className: 'timelapse-traffic timelapse-segmented',
     role: 'group',
     'aria-label': 'Timelapse vehicle filter',
     'data-selected': '0',
-  }, trafficOnButton, trafficOffButton);
+  }, trafficOnButton, trafficLottieEl, trafficOffButton);
   trafficSwitch.hidden = true;
   const switchers = el('div', { className: 'timelapse-switchers' }, tabs, modeSwitch, trafficSwitch);
   const header = el('div', { className: 'timelapse-heading' },
@@ -108,12 +122,13 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
   const counter = el('span', { className: 'timelapse-counter' });
   const scrubber = el('div', { className: 'timelapse-scrubber' }, range, counter);
 
+  const playIcon = el('span', { className: 'timelapse-btn-icon timelapse-play-icon', 'aria-hidden': 'true' });
+  const playLabel = el('span', { className: 'timelapse-play-label', textContent: 'Play' });
   const playButton = el('button', {
     type: 'button',
     className: 'timelapse-play',
-    textContent: 'Play',
     title: 'Play or pause the timelapse',
-  });
+  }, playIcon, playLabel);
   const prevButton = el('button', {
     type: 'button',
     textContent: 'Prev',
@@ -130,12 +145,14 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     ...SPEED_FPS_OPTIONS.map((fps) => el('option', { value: fps, textContent: `${fps} fps` })));
   speedSelect.value = DEFAULT_FPS;
 
+  const loopIcon = el('span', { className: 'timelapse-btn-icon timelapse-loop-icon', 'aria-hidden': 'true' });
+  const loopLabel = el('span', { className: 'timelapse-loop-label', textContent: 'Loop' });
   const loopButton = el('button', {
     type: 'button',
-    textContent: 'Loop',
+    className: 'timelapse-loop',
     'aria-pressed': 'true',
     title: 'Repeat the timelapse automatically',
-  });
+  }, loopIcon, loopLabel);
   const fullscreenButton = el('button', {
     type: 'button',
     textContent: 'Fullscreen',
@@ -177,9 +194,17 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
   const blobCache = new Map();
   const MAX_BLOB_BYTES = 128_000_000;
 
+  const modeLottie = mountLottieToggle(modeLottieEl, { src: '/lottie/toggle-switch-indigo.json', initialOn: false });
+  const trafficLottie = mountLottieToggle(trafficLottieEl, { src: '/lottie/toggle-switch-emerald.json', initialOn: false });
+  const playLottie = mountLottieToggle(playIcon, { src: '/lottie/play-pause.json', initialOn: false });
+  const loopLottie = mountLottiePulse(loopIcon, { src: '/lottie/loop-icon.json' });
+  const spinnerLottie = mountLottieLoop(loadingSpinner, { src: '/lottie/loading-spinner.json' });
+  let hasRenderedSwitches = false;
+
   function setLoading(message = '') {
     loadingText.textContent = message;
     loadingOverlay.hidden = !message;
+    spinnerLottie.setPlaying(Boolean(message));
   }
 
   function loadingLabel(stream) {
@@ -352,19 +377,24 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     rawModeButton.setAttribute('aria-pressed', String(!isFlow));
     flowModeButton.setAttribute('aria-pressed', String(isFlow));
     flowModeButton.disabled = !canFlow;
+    modeLottieEl.disabled = !canFlow && !isFlow;
     flowModeButton.title = canFlow
       ? 'Smooth video-diffusion transitions between consecutive photos'
       : 'Flow video is still building for this stream';
+    modeLottie.setOn(isFlow, hasRenderedSwitches);
 
     trafficSwitch.setAttribute('data-selected', isClean ? '1' : '0');
     trafficOnButton.setAttribute('aria-pressed', String(!isClean));
     trafficOffButton.setAttribute('aria-pressed', String(isClean));
     trafficOffButton.disabled = !canClean && !isClean;
+    trafficLottieEl.disabled = !canClean && !isClean;
     trafficOffButton.title = canClean || isClean
       ? 'Remove cars and trucks with SAM 3.1 clean plates'
       : (isFlow
         ? 'No-traffic Flow video is still building for this stream'
         : 'No-traffic video is still building for this stream');
+    trafficLottie.setOn(isClean, hasRenderedSwitches);
+    hasRenderedSwitches = true;
   }
 
   function clampFrame(stream, index) {
@@ -441,8 +471,10 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
   }
 
   function updatePlayButton() {
-    playButton.textContent = video.paused ? 'Play' : 'Pause';
-    playButton.title = video.paused ? 'Play the timelapse video' : 'Pause the timelapse video';
+    const playing = !video.paused;
+    playLabel.textContent = playing ? 'Pause' : 'Play';
+    playButton.title = playing ? 'Pause the timelapse video' : 'Play the timelapse video';
+    playLottie.setOn(playing, true);
   }
 
   function updateDownloadLink(stream) {
@@ -636,6 +668,11 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     if (!stream || (!stream.flow && !stream.flowClean)) return;
     switchVariant(() => { activeMode = 'flow'; });
   };
+  modeLottieEl.onclick = () => {
+    const current = resolveMedia(activeStream());
+    if (current?.isFlow) rawModeButton.onclick();
+    else flowModeButton.onclick();
+  };
   trafficOnButton.onclick = () => switchVariant(() => { noTraffic = false; });
   trafficOffButton.onclick = () => {
     const stream = activeStream();
@@ -643,6 +680,11 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     if (!stream || !current) return;
     if (current.isFlow ? !stream.flowClean : !stream.clean) return;
     switchVariant(() => { noTraffic = true; });
+  };
+  trafficLottieEl.onclick = () => {
+    const current = resolveMedia(activeStream());
+    if (current?.isClean) trafficOnButton.onclick();
+    else trafficOffButton.onclick();
   };
 
   function renderTabs() {
@@ -717,6 +759,7 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
   loopButton.onclick = () => {
     video.loop = !video.loop;
     loopButton.setAttribute('aria-pressed', String(video.loop));
+    loopLottie.trigger();
   };
   fullscreenButton.onclick = () => {
     if (video.requestFullscreen) void video.requestFullscreen().catch(() => {});

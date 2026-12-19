@@ -646,3 +646,131 @@ test('timelapse shows loading and buffering status without competing blob downlo
   video.pause();
   assert.equal(loading.hidden, true);
 });
+
+test('timelapse Lottie switches toggle variants and animate play, loop, and reduced motion', async (t) => {
+  const previousDocument = globalThis.document;
+  const previousFetch = globalThis.fetch;
+  const previousLottie = globalThis.lottie;
+  const previousMatchMedia = globalThis.matchMedia;
+  const instances = [];
+  let reducedMotion = false;
+
+  const manifest = {
+    updatedAt: 1797688285,
+    streams: [
+      {
+        ...SAMPLE_MANIFEST.streams[0],
+        clean: {
+          frames: 16,
+          fps: 4,
+          width: 6000,
+          height: 4000,
+          duration: 4.0,
+          bytes: 88_000_000,
+          from: 1796045284,
+          to: 1797342094,
+          timestamps: SAMPLE_MANIFEST.streams[0].timestamps,
+          fingerprint: 'clean000011112222',
+        },
+        flow: {
+          frames: 241,
+          fps: 24,
+          photos: 16,
+          transitionFrames: 16,
+          width: 1536,
+          height: 1024,
+          duration: 10.04,
+          bytes: 12_000_000,
+          from: 1796045284,
+          to: 1797342094,
+          timestamps: SAMPLE_MANIFEST.streams[0].timestamps,
+          fingerprint: 'flow000011112222',
+        },
+        flowClean: {
+          frames: 241,
+          fps: 24,
+          photos: 16,
+          transitionFrames: 16,
+          width: 1536,
+          height: 1024,
+          duration: 10.04,
+          bytes: 11_500_000,
+          from: 1796045284,
+          to: 1797342094,
+          timestamps: SAMPLE_MANIFEST.streams[0].timestamps,
+          fingerprint: 'flowclean11112222',
+        },
+      },
+    ],
+  };
+
+  globalThis.document = { createElement: (tag) => new FakeElement(tag) };
+  globalThis.matchMedia = () => ({ matches: reducedMotion });
+  globalThis.lottie = {
+    loadAnimation({ container, animationData }) {
+      const rec = {
+        container,
+        name: animationData.nm,
+        totalFrames: animationData.op,
+        stops: [],
+        segments: [],
+        playing: false,
+        goToAndStop(frame) { this.stops.push(frame); },
+        playSegments(seg) { this.segments.push(seg); },
+        play() { this.playing = true; },
+        pause() { this.playing = false; },
+        destroy() {},
+      };
+      instances.push(rec);
+      return rec;
+    },
+  };
+  globalThis.fetch = async (url) => {
+    if (url === '/timelapse') return { ok: true, status: 200, json: async () => manifest };
+    if (url.startsWith('/lottie/')) return { ok: true, status: 200, json: async () => ({ nm: url, op: 25 }) };
+    return { ok: true, status: 200, blob: async () => ({ size: 100 }) };
+  };
+  t.after(() => {
+    globalThis.document = previousDocument;
+    globalThis.fetch = previousFetch;
+    globalThis.lottie = previousLottie;
+    globalThis.matchMedia = previousMatchMedia;
+  });
+
+  const section = new FakeElement('section');
+  const player = mountTimelapse(section);
+  await player.refresh();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  const modeSwitchBtn = section.querySelector('.timelapse-mode').querySelector('.timelapse-lottie-switch');
+  const trafficSwitchBtn = section.querySelector('.timelapse-traffic').querySelector('.timelapse-lottie-switch');
+  const loopButton = section.querySelector('.timelapse-loop');
+  const modeAnim = instances.find((item) => item.name.includes('indigo'));
+  const trafficAnim = instances.find((item) => item.name.includes('emerald'));
+  const loopAnim = instances.find((item) => item.name.includes('loop-icon'));
+
+  assert.ok(modeAnim && trafficAnim && loopAnim);
+  assert.equal(modeAnim.stops.at(-1), 0);
+  assert.equal(trafficAnim.stops.at(-1), 0);
+
+  // Clicking the central Lottie toggle switches switches to Flow and No traffic and plays forward segments.
+  modeSwitchBtn.onclick();
+  assert.equal(section.querySelector('.timelapse-mode').getAttribute('data-selected'), '1');
+  assert.deepEqual(modeAnim.segments.at(-1), [0, 24]);
+
+  trafficSwitchBtn.onclick();
+  assert.equal(section.querySelector('.timelapse-traffic').getAttribute('data-selected'), '1');
+  assert.deepEqual(trafficAnim.segments.at(-1), [0, 24]);
+
+  // Clicking Loop triggers the pulse animation.
+  loopButton.onclick();
+  assert.deepEqual(loopAnim.segments.at(-1), [0, 24]);
+
+  // Under prefers-reduced-motion, toggling snaps directly to frame 0 instead of playing segments.
+  reducedMotion = true;
+  const segCountBefore = trafficAnim.segments.length;
+  trafficSwitchBtn.onclick();
+  assert.equal(section.querySelector('.timelapse-traffic').getAttribute('data-selected'), '0');
+  assert.equal(trafficAnim.segments.length, segCountBefore);
+  assert.equal(trafficAnim.stops.at(-1), 0);
+});
