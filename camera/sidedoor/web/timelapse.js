@@ -68,7 +68,15 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     switchers);
 
   const video = el('video', { playsinline: '', preload: 'auto', loop: '' });
-  const stage = el('div', { className: 'timelapse-stage' }, video);
+  const loadingSpinner = el('span', { className: 'timelapse-spinner', 'aria-hidden': 'true' });
+  const loadingText = el('span', { className: 'timelapse-loading-text' });
+  const loadingOverlay = el('div', {
+    className: 'timelapse-loading',
+    role: 'status',
+    'aria-live': 'polite',
+  }, loadingSpinner, loadingText);
+  loadingOverlay.hidden = true;
+  const stage = el('div', { className: 'timelapse-stage' }, video, loadingOverlay);
 
   const range = el('input', {
     className: 'timelapse-range',
@@ -148,12 +156,37 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
   let queuedSeekFrame = null;
   let requestSeq = 0;
   let blobAbort = null;
+  let pendingPreload = null;
   const blobCache = new Map();
   const MAX_BLOB_BYTES = 128_000_000;
 
-  function clearBlobCache() {
+  function setLoading(message = '') {
+    loadingText.textContent = message;
+    loadingOverlay.hidden = !message;
+  }
+
+  function loadingLabel(stream) {
+    const media = resolveMedia(stream);
+    if (!stream || !media) return 'Loading timelapse…';
+    const labelMap = {
+      'flow-clean': 'Flow (No traffic)',
+      flow: 'Flow',
+      clean: 'No traffic',
+      raw: stream.label || 'timelapse',
+    };
+    const name = labelMap[media.variant] ?? 'timelapse';
+    const sizeText = formatBytes(media.bytes);
+    return sizeText ? `Loading ${name} (${sizeText})…` : `Loading ${name}…`;
+  }
+
+  function abortPreload() {
     blobAbort?.abort();
     blobAbort = null;
+  }
+
+  function clearBlobCache() {
+    abortPreload();
+    pendingPreload = null;
     if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
       for (const url of blobCache.values()) URL.revokeObjectURL(url);
     }
@@ -467,11 +500,11 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
       typeof URL.createObjectURL !== 'function' ||
       typeof AbortController === 'undefined' ||
       blobCache.has(version) ||
+      blobAbort !== null ||
       (mediaBytes && mediaBytes > MAX_BLOB_BYTES)
     ) {
       return;
     }
-    blobAbort?.abort();
     const controller = new AbortController();
     blobAbort = controller;
     try {
@@ -487,22 +520,27 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
         blobCache.delete(oldestKey);
         if (oldestUrl) URL.revokeObjectURL(oldestUrl);
       }
-      if (loadedVersion !== version || video.src === blobUrl) return;
-      const resumePlayback = !video.paused && !video.ended;
+      // Never interrupt active playback; keep the blob cached for future seeks/switches.
+      if (loadedVersion !== version || video.src === blobUrl || (!video.paused && !video.ended)) return;
       const targetFrame = pendingSeekFrame ?? queuedSeekFrame ?? seekingFrame ?? currentFrameIndex(stream);
-      video.pause();
       pendingSeekFrame = targetFrame;
       seekingFrame = targetFrame;
       queuedSeekFrame = null;
       video.src = blobUrl;
       video.load();
       applySpeed();
-      if (resumePlayback) void video.play().catch(() => {});
     } catch {
       // Keep streaming directly over HTTP range requests if background preload fails.
     } finally {
       if (blobAbort === controller) blobAbort = null;
     }
+  }
+
+  function maybePreloadIdle() {
+    if (!pendingPreload || !video.paused || video.readyState < 2) return;
+    if (pendingPreload.version !== loadedVersion || blobCache.has(loadedVersion)) return;
+    const { stream, bytes, version, mediaUrl } = pendingPreload;
+    void preloadStreamBlob(stream, bytes, version, mediaUrl);
   }
 
   function loadStream(stream, { force = false, preservePlayback = false, initialFrame = 0 } = {}) {
@@ -529,17 +567,20 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     pendingSeekFrame = targetInitial > 0 ? targetInitial : null;
     seekingFrame = targetInitial > 0 ? targetInitial : null;
     queuedSeekFrame = null;
+    abortPreload();
     const cacheBust = media.fingerprint ? `?v=${encodeURIComponent(media.fingerprint.slice(0, 12))}` : '';
     const variantPath = media.variant === 'raw' ? '' : `/${media.variant}`;
     const mediaUrl = `/timelapse/${stream.id}${variantPath}${cacheBust}`;
     const cachedBlobUrl = blobCache.get(version);
+    pendingPreload = cachedBlobUrl ? null : { stream, bytes: media.bytes, version, mediaUrl };
     video.pause();
-    if (stream.poster && targetInitial === 0) {
+    if (!media.isClean && stream.poster && targetInitial === 0) {
       const posterBust = stream.fingerprint ? `?v=${encodeURIComponent(stream.fingerprint.slice(0, 12))}` : '';
       video.poster = `/timelapse/${stream.id}/poster${posterBust}`;
     } else {
       clearPoster();
     }
+    setLoading(cachedBlobUrl ? '' : loadingLabel(stream));
     video.src = cachedBlobUrl || mediaUrl;
     video.load();
     renderMeta(stream);
@@ -549,7 +590,6 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     if (shouldResume) {
       void video.play().catch(() => {});
     }
-    if (!cachedBlobUrl) void preloadStreamBlob(stream, media.bytes, version, mediaUrl);
   }
 
   function switchVariant(updateState) {
@@ -691,20 +731,43 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
   });
   video.addEventListener('loadeddata', () => {
     clearPoster();
+    if (video.paused || video.readyState >= 3) setLoading('');
     renderMeta(activeStream());
     updateReadout();
+    maybePreloadIdle();
+  });
+  video.addEventListener('canplay', () => {
+    setLoading('');
+    maybePreloadIdle();
+  });
+  video.addEventListener('playing', () => {
+    setLoading('');
+  });
+  video.addEventListener('waiting', () => {
+    abortPreload();
+    if (!video.paused) setLoading('Buffering…');
   });
   video.addEventListener('play', () => {
+    abortPreload();
     clearPoster();
     applySpeed();
     updatePlayButton();
+    if (video.readyState < 3) setLoading('Buffering…');
   });
-  video.addEventListener('pause', updatePlayButton);
-  video.addEventListener('ended', updatePlayButton);
+  video.addEventListener('pause', () => {
+    setLoading('');
+    updatePlayButton();
+    maybePreloadIdle();
+  });
+  video.addEventListener('ended', () => {
+    setLoading('');
+    updatePlayButton();
+  });
   video.addEventListener('timeupdate', () => updateReadout());
   video.addEventListener('seeked', () => {
     seekingFrame = null;
     clearPoster();
+    if (video.paused || video.readyState >= 3) setLoading('');
     if (queuedSeekFrame !== null) {
       const nextTarget = queuedSeekFrame;
       queuedSeekFrame = null;
@@ -714,6 +777,7 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     updateReadout();
   });
   video.addEventListener('error', () => {
+    setLoading('');
     if (video.getAttribute('src')) {
       status.textContent = 'Timelapse video is unavailable right now.';
     }
@@ -792,6 +856,7 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     queuedSeekFrame = null;
     modeSwitch.hidden = true;
     trafficButton.hidden = true;
+    setLoading('');
     video.pause();
     video.removeAttribute('src');
     clearPoster();
