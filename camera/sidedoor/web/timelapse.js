@@ -6,8 +6,8 @@ const frameStamp = new Intl.DateTimeFormat(undefined, {
 });
 const SPEED_FPS_OPTIONS = ['0.5', '1', '3', '5', '10'];
 const DEFAULT_FPS = '3';
-const FLOW_RATE_OPTIONS = ['0.5', '1', '1.5', '2'];
-const DEFAULT_FLOW_RATE = '1';
+const FLOW_FPS_OPTIONS = ['6', '12', '24', '36', '48'];
+const DEFAULT_FLOW_FPS = '24';
 
 function formatBytes(bytes) {
   if (!bytes) return '';
@@ -191,7 +191,7 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
   let activeMode = 'raw';
   let noTraffic = false;
   let rawFps = DEFAULT_FPS;
-  let flowRate = DEFAULT_FLOW_RATE;
+  let flowFps = DEFAULT_FLOW_FPS;
   let speedOptionsMode = 'raw';
   let loadedVersion = '';
   let scrubbing = false;
@@ -370,11 +370,11 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     return SPEED_FPS_OPTIONS.includes(rawFps) ? rawFps : DEFAULT_FPS;
   }
 
-  function selectedFlowRateValue() {
-    if (speedOptionsMode === 'flow' && FLOW_RATE_OPTIONS.includes(speedSelect.value)) {
-      flowRate = speedSelect.value;
+  function selectedFlowFpsValue() {
+    if (speedOptionsMode === 'flow' && FLOW_FPS_OPTIONS.includes(speedSelect.value)) {
+      flowFps = speedSelect.value;
     }
-    return FLOW_RATE_OPTIONS.includes(flowRate) ? flowRate : DEFAULT_FLOW_RATE;
+    return FLOW_FPS_OPTIONS.includes(flowFps) ? flowFps : DEFAULT_FLOW_FPS;
   }
 
   function syncSpeedOptions(isFlow) {
@@ -383,10 +383,10 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     speedOptionsMode = targetMode;
     if (isFlow) {
       speedSelect.replaceChildren(
-        ...FLOW_RATE_OPTIONS.map((rate) => el('option', { value: rate, textContent: `${rate}×` })),
+        ...FLOW_FPS_OPTIONS.map((fps) => el('option', { value: fps, textContent: `${fps} fps` })),
       );
-      speedSelect.value = FLOW_RATE_OPTIONS.includes(flowRate) ? flowRate : DEFAULT_FLOW_RATE;
-      speedSelect.title = 'Flow playback speed';
+      speedSelect.value = FLOW_FPS_OPTIONS.includes(flowFps) ? flowFps : DEFAULT_FLOW_FPS;
+      speedSelect.title = 'Playback speed (frames per second)';
     } else {
       speedSelect.replaceChildren(
         ...SPEED_FPS_OPTIONS.map((fps) => el('option', { value: fps, textContent: `${fps} fps` })),
@@ -545,7 +545,7 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     const isFlow = Boolean(media?.isFlow);
     syncSpeedOptions(isFlow);
     const rate = isFlow
-      ? Number(selectedFlowRateValue())
+      ? Number(selectedFlowFpsValue()) / (media?.fps > 0 ? media.fps : 24)
       : Number(selectedFpsValue()) / (media?.fps > 0 ? media.fps : 4);
     if (Number.isFinite(rate) && rate > 0) {
       video.defaultPlaybackRate = rate;
