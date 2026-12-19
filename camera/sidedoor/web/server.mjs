@@ -350,7 +350,7 @@ export async function createViewer({
     }
     const route = request.method + ' ' + path;
     const accessAction = path.startsWith('/access/') ? path.slice(8) : null;
-    const photoRoute = request.method === 'GET' && /^\/(thumbnail|depth|photo|download)\/([^/?]+)$/.exec(path);
+    const photoRoute = request.method === 'GET' && /^\/(thumbnail|depth|photo|download)\/([^/?]+)(\?clean=1)?$/.exec(path);
     const timelapseMedia = (request.method === 'GET' || request.method === 'HEAD') &&
       /^\/timelapse\/(sunrise|sunset|sun|all)(?:\/(clean|flow|flow-clean))?(?:\?v=[0-9a-f]{1,16})?$/.exec(path);
     const timelapsePoster = request.method === 'GET' &&
@@ -417,19 +417,23 @@ export async function createViewer({
       }
       return send(response, 200, content, type);
     }
-    const controlPhoto = request.method === 'GET' && /^\/api\/(photos|thumbnail|depth)\/([^/?]+)(\?display=1)?$/.exec(path);
+    const controlPhoto = request.method === 'GET' &&
+      /^\/api\/(photos|thumbnail|depth)\/([^/?]+)(?:\?((?:display=1|clean=1)(?:&(?:display=1|clean=1))?))?$/.exec(path);
     if (controlRoutes.has(route) || controlPhoto) {
       await authenticate(request, true);
       const name = controlPhoto && photoName(controlPhoto[2]);
       if (controlPhoto && !name) return send(response, 404, { error: 'Photo unavailable.' });
+      const photoQuery = controlPhoto ? new URLSearchParams(controlPhoto[3] || '') : null;
+      const wantClean = photoQuery?.get('clean') === '1';
+      const wantDisplay = photoQuery?.get('display') === '1';
       if (controlPhoto?.[1] === 'depth') {
-        const jpeg = camera.depth ? await camera.depth(name) : null;
+        const jpeg = camera.depth ? await camera.depth(name, wantClean) : null;
         if (jpeg) return send(response, 200, jpeg, 'image/jpeg');
         return send(response, 404, { error: 'Depth map unavailable.' });
       }
       const body = request.method === 'POST' ? await readJson(request, 4096) : undefined;
       const result = controlPhoto?.[1] === 'photos'
-        ? await camera.download(name, response, Boolean(controlPhoto[3]))
+        ? await camera.download(name, response, wantDisplay, wantClean)
         : await camera.cameraControl(path, response, body);
       if (result !== 200) send(response, result, { error: 'Camera request failed.' });
       return;
@@ -544,18 +548,20 @@ export async function createViewer({
     if (photoRoute) {
       await authenticate(request, false);
       const name = photoName(photoRoute[2]);
+      const wantClean = Boolean(photoRoute[3]);
       if (name) {
         if (photoRoute[1] === 'thumbnail') {
+          if (wantClean) return send(response, 404, { error: 'Thumbnail unavailable.' });
           const jpeg = await camera.thumbnail(name);
           if (jpeg) return send(response, 200, jpeg, 'image/jpeg');
           return send(response, 404, { error: 'Thumbnail unavailable.' });
         }
         if (photoRoute[1] === 'depth') {
-          const jpeg = camera.depth ? await camera.depth(name) : null;
+          const jpeg = camera.depth ? await camera.depth(name, wantClean) : null;
           if (jpeg) return send(response, 200, jpeg, 'image/jpeg');
           return send(response, 404, { error: 'Depth map unavailable.' });
         }
-        const status = await camera.download(name, response, photoRoute[1] === 'photo');
+        const status = await camera.download(name, response, photoRoute[1] === 'photo', wantClean);
         if (status !== 200) send(response, status, { error: 'Photo unavailable.' });
         return;
       }

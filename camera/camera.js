@@ -39,6 +39,11 @@ let modalDepthUrl;
 let modalName;
 let modalViewMode = 'sd';
 let modalLastPhotoMode = 'sd';
+let modalPreferClean = false;
+let modalTrafficAnim = null;
+let modalTrafficEndFrame = 0;
+let modalTrafficPending = false;
+let modalTrafficOnState = false;
 let modalSdBlob = null;
 let modalHdBlob = null;
 let modalTransitionRequest = null;
@@ -531,6 +536,52 @@ function setModalDepthState(state, label = 'Depth', title = '') {
   const text = button.querySelector('.modal-hd-label');
   if (text) text.textContent = label;
 }
+function ensureModalTrafficLottie() {
+  if (!sidedoor || modalTrafficAnim || modalTrafficPending) return;
+  const container = $('modal-traffic-switch');
+  if (!container || typeof window.lottie?.loadAnimation !== 'function') return;
+  modalTrafficPending = true;
+  void fetch('/lottie/toggle-switch-emerald.json', { credentials: 'same-origin' })
+    .then(res => (res.ok ? res.json() : null))
+    .then(data => {
+      if (!data) return;
+      modalTrafficAnim = window.lottie.loadAnimation({
+        container,
+        renderer: 'svg',
+        loop: false,
+        autoplay: false,
+        animationData: data,
+      });
+      modalTrafficEndFrame = Math.max(0, Math.round(modalTrafficAnim.totalFrames) - 1);
+      container.classList.add('has-lottie');
+      modalTrafficAnim.goToAndStop(modalTrafficOnState ? modalTrafficEndFrame : 0, true);
+    })
+    .catch(() => {})
+    .finally(() => { modalTrafficPending = false; });
+}
+function setModalTrafficState(visible, clean, animate = false) {
+  const wrap = $('modal-traffic');
+  if (!wrap) return;
+  wrap.hidden = !visible;
+  const nextOn = Boolean(clean);
+  wrap.setAttribute('data-selected', nextOn ? '1' : '0');
+  $('modal-traffic-on')?.setAttribute('aria-pressed', String(!nextOn));
+  $('modal-traffic-off')?.setAttribute('aria-pressed', String(nextOn));
+  const changed = nextOn !== modalTrafficOnState;
+  modalTrafficOnState = nextOn;
+  if (visible) ensureModalTrafficLottie();
+  if (!modalTrafficAnim) return;
+  const reduced = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (!animate || !changed || reduced) {
+    modalTrafficAnim.goToAndStop(nextOn ? modalTrafficEndFrame : 0, true);
+  } else {
+    modalTrafficAnim.playSegments(nextOn ? [0, modalTrafficEndFrame] : [modalTrafficEndFrame, 0], true);
+  }
+}
+function modalHeaderText(title, dims, modeLabel, clean) {
+  const suffix = clean ? ' · No traffic' : '';
+  return `${title} · ${dims} · ${modeLabel}${suffix}`;
+}
 function updateModalDownloadTooltip() {
   const btn = $('modal-download');
   const zoomBtn = $('modal-zoom');
@@ -545,12 +596,13 @@ function updateModalDownloadTooltip() {
     btn.title = 'Download the currently displayed image';
     return;
   }
+  const cleanDesc = modalPhotoMeta.clean ? ' (No traffic)' : '';
   if (modalViewMode === 'depth' && modalPhotoMeta.depthDims) {
-    btn.title = `Download the Jet colormap depth map currently shown (${modalPhotoMeta.depthDims}, JPEG)`;
+    btn.title = `Download the Jet colormap depth map currently shown${cleanDesc} (${modalPhotoMeta.depthDims}, JPEG)`;
   } else if (modalViewMode === 'hd') {
-    btn.title = `Download the full-resolution original photo currently shown (${modalPhotoMeta.fullDims || modalPhotoMeta.sdDims}, ${fileSize(modalPhotoMeta.bytes)})`;
+    btn.title = `Download the full-resolution photo currently shown${cleanDesc} (${modalPhotoMeta.fullDims || modalPhotoMeta.sdDims}, ${fileSize(modalPhotoMeta.bytes)})`;
   } else {
-    btn.title = `Download the SD preview image currently shown (${modalPhotoMeta.sdDims}). Click HD first to download the full-resolution original.`;
+    btn.title = `Download the SD preview image currently shown${cleanDesc} (${modalPhotoMeta.sdDims}). Click HD first to download the full-resolution original.`;
   }
 }
 function syncModalViewButtons() {
@@ -628,15 +680,15 @@ async function showSdView({ animate = true } = {}) {
   if (modalViewMode === 'sd' && !modalTransitionRequest && !hdRequest) return;
   const fromMode = modalViewMode;
   abortModalTransition();
-  const { name, encoded, cacheKey } = modalPhotoMeta;
+  const { name, encoded, cacheKey, clean } = modalPhotoMeta;
   const request = new AbortController();
   modalTransitionRequest = request;
   try {
-    const depthPromise = animate ? fetchDepthImage(encoded, request.signal, cacheKey) : Promise.resolve(null);
+    const depthPromise = animate ? fetchDepthImage(encoded, request.signal, cacheKey, clean) : Promise.resolve(null);
     let sdImg = null;
     if (!modalSdUrl) {
       setModalSdState('loading', 'SD…', 'Loading fast SD preview…');
-      const response = await api(`/api/photos/${encoded}?display=1`, { signal: request.signal });
+      const response = await api(`/api/photos/${encoded}?display=1${clean ? '&clean=1' : ''}`, { signal: request.signal });
       const blob = await response.blob();
       if (request.signal.aborted || !$('photo-dialog').open || modalName !== name) return;
       modalSdBlob = blob;
@@ -666,7 +718,7 @@ async function showSdView({ animate = true } = {}) {
     $('modal-photo').src = modalSdUrl;
     modalViewMode = 'sd';
     modalLastPhotoMode = 'sd';
-    $('modal-name').textContent = `${modalPhotoMeta.title} · ${modalPhotoMeta.sdDims} · SD`;
+    $('modal-name').textContent = modalHeaderText(modalPhotoMeta.title, modalPhotoMeta.sdDims, 'SD', clean);
     syncModalViewButtons();
   } catch {
     if (!request.signal.aborted && $('photo-dialog').open && modalName === name) syncModalViewButtons();
@@ -679,12 +731,12 @@ async function showHdView({ animate = true } = {}) {
   if (modalViewMode === 'hd' && !modalTransitionRequest && !hdRequest) return;
   const fromMode = modalViewMode;
   abortModalTransition();
-  const { name, encoded, cacheKey } = modalPhotoMeta;
+  const { name, encoded, cacheKey, clean } = modalPhotoMeta;
   const request = new AbortController();
   modalTransitionRequest = request;
   try {
     if (animate && fromMode !== 'hd') {
-      const depthImg = await fetchDepthImage(encoded, request.signal, cacheKey);
+      const depthImg = await fetchDepthImage(encoded, request.signal, cacheKey, clean);
       if (request.signal.aborted || !$('photo-dialog').open || modalName !== name) return;
       const isFromDepth = fromMode === 'depth';
       await runModalDepthTransition({
@@ -703,7 +755,7 @@ async function showHdView({ animate = true } = {}) {
     $('modal-photo').src = modalHdUrl;
     modalViewMode = 'hd';
     modalLastPhotoMode = 'hd';
-    $('modal-name').textContent = `${modalPhotoMeta.title} · ${modalPhotoMeta.fullDims} · Original`;
+    $('modal-name').textContent = modalHeaderText(modalPhotoMeta.title, modalPhotoMeta.fullDims, 'Original', clean);
     syncModalViewButtons();
   } catch {
     if (!request.signal.aborted && $('photo-dialog').open && modalName === name) syncModalViewButtons();
@@ -730,7 +782,7 @@ async function toggleDepthView() {
     return;
   }
   abortModalTransition();
-  const { name, encoded, title, cacheKey } = modalPhotoMeta;
+  const { name, encoded, title, cacheKey, clean } = modalPhotoMeta;
   const request = new AbortController();
   modalTransitionRequest = request;
   setModalDepthState('loading', 'Depth…', 'Loading Apple Depth Pro 2 depth map…');
@@ -738,7 +790,7 @@ async function toggleDepthView() {
     let depthImg = depthSourceCache.get(cacheKey) || null;
     let jet = depthJetCache.get(cacheKey);
     if (!jet || !depthImg) {
-      depthImg = depthImg || await fetchDepthImage(encoded, request.signal, cacheKey);
+      depthImg = depthImg || await fetchDepthImage(encoded, request.signal, cacheKey, clean);
       if (request.signal.aborted || !$('photo-dialog').open || modalName !== name) return;
       if (!depthImg) {
         modalPhotoMeta.depthUnavailable = true;
@@ -786,7 +838,7 @@ async function toggleDepthView() {
     img.src = modalDepthUrl;
     const legend = $('modal-depth-legend');
     if (legend) legend.hidden = false;
-    $('modal-name').textContent = `${title} · ${modalPhotoMeta.depthDims} · Depth (Jet)`;
+    $('modal-name').textContent = modalHeaderText(title, modalPhotoMeta.depthDims, 'Depth (Jet)', clean);
     syncModalViewButtons();
   } catch {
     if (!request.signal.aborted && $('photo-dialog').open && modalName === name) {
@@ -822,7 +874,7 @@ function stepModalPhoto(delta) {
   const targetIndex = modalIndex + delta;
   if (targetIndex < 0 || targetIndex >= visiblePhotos.length) return;
   const target = visiblePhotos[targetIndex];
-  void openPhoto(target.name, target.bytes, target.saved);
+  void openPhoto(target.name, target.bytes, target.saved, Boolean(target.hasClean));
 }
 function photoProgress(received, total) {
   const bar = $('load-progress');
@@ -1106,11 +1158,11 @@ function playDepthHdSplash({
     raf = requestAnimationFrame(render);
   });
 }
-async function fetchDepthImage(encoded, signal, cacheKey) {
+async function fetchDepthImage(encoded, signal, cacheKey, clean = false) {
   if (cacheKey && depthSourceCache.has(cacheKey)) return depthSourceCache.get(cacheKey);
   let url;
   try {
-    const response = await api(`/api/depth/${encoded}`, { signal });
+    const response = await api(`/api/depth/${encoded}${clean ? '?clean=1' : ''}`, { signal });
     const blob = await response.blob();
     if (signal.aborted) return null;
     url = URL.createObjectURL(blob);
@@ -1133,13 +1185,13 @@ async function loadOriginalPhoto() {
   }
   const fromMode = modalViewMode;
   abortModalTransition();
-  const {name, bytes, encoded, title, cacheKey, sdDims} = modalPhotoMeta;
+  const {name, bytes, encoded, title, cacheKey, sdDims, clean} = modalPhotoMeta;
   const request = new AbortController();
   hdRequest = request;
   setModalHdState('loading', 'HD 0%', 'Loading full-resolution original…');
   try {
-    const depthPromise = fetchDepthImage(encoded, request.signal, cacheKey);
-    const fullResponse = await api(`/api/photos/${encoded}`, {signal:request.signal});
+    const depthPromise = fetchDepthImage(encoded, request.signal, cacheKey, clean);
+    const fullResponse = await api(`/api/photos/${encoded}${clean ? '?clean=1' : ''}`, {signal:request.signal});
     const mime = rasterMime(name, fullResponse.headers.get('Content-Type'));
     const fullBlob = await readResponseBlob(
       fullResponse,
@@ -1209,18 +1261,18 @@ async function loadOriginalPhoto() {
       viewport.scrollTop = centerY * upgraded.naturalHeight - viewport.clientHeight / 2;
     }
     storePhotoCache(cacheKey, fullBlob, true);
-    $('modal-name').textContent = `${title} · ${modalPhotoMeta.fullDims} · Original`;
+    $('modal-name').textContent = modalHeaderText(title, modalPhotoMeta.fullDims, 'Original', clean);
     syncModalViewButtons();
   } catch {
     if (!request.signal.aborted && $('photo-dialog').open && modalName === name) {
       setModalHdState('available', 'HD', `Retry loading full-resolution original (${fileSize(bytes)})`);
-      $('modal-name').textContent = `${title} · ${sdDims} · SD`;
+      $('modal-name').textContent = modalHeaderText(title, sdDims, 'SD', clean);
     }
   } finally {
     if (hdRequest === request) hdRequest = null;
   }
 }
-async function openPhoto(name, bytes, saved) {
+async function openPhoto(name, bytes, saved, hasClean = false, initialMode = null, animateTraffic = false) {
   cancelHdSplash();
   $('modal-photo').parentElement.classList.remove('actual-size');
   $('modal-photo').classList.remove('hd-revealed');
@@ -1258,7 +1310,9 @@ async function openPhoto(name, bytes, saved) {
   const img = $('modal-photo');
   const encoded = encodeURIComponent(name);
   const display = /\.(jpe?g|png|webp)$/i.test(name);
-  const cacheKey = JSON.stringify([name, bytes, saved]);
+  const clean = Boolean(display && sidedoor && hasClean && modalPreferClean);
+  setModalTrafficState(Boolean(display && sidedoor && hasClean), clean, animateTraffic);
+  const cacheKey = JSON.stringify([name, bytes, saved, clean ? 'clean' : 'raw']);
   try {
     const cached = photoCache.get(cacheKey);
     const validCache = cached?.expires > Date.now() ? cached : undefined;
@@ -1266,7 +1320,10 @@ async function openPhoto(name, bytes, saved) {
     let isFullOriginal = Boolean(validCache?.hdBlob);
     const cacheHit = Boolean(blob);
     if (!blob) {
-      const response = await api(display ? `/api/photos/${encoded}?display=1` : `/api/thumbnail/${encoded}`, {signal:request.signal});
+      const response = await api(
+        display ? `/api/photos/${encoded}?display=1${clean ? '&clean=1' : ''}` : `/api/thumbnail/${encoded}`,
+        {signal:request.signal},
+      );
       blob = await readResponseBlob(response, request.signal, photoProgress);
       if (!blob) return;
       isFullOriginal = !display || !sidedoor;
@@ -1299,15 +1356,18 @@ async function openPhoto(name, bytes, saved) {
     const hasHdOption = display && sidedoor;
     modalViewMode = isFullOriginal ? 'hd' : 'sd';
     modalLastPhotoMode = modalViewMode;
-    $('modal-name').textContent = title + ' · ' + (!display
-      ? 'Embedded preview'
-      : isFullOriginal ? `${dims} · Original` : `${dims} · SD`);
+    $('modal-name').textContent = !display
+      ? `${title} · Embedded preview`
+      : modalHeaderText(title, dims, isFullOriginal ? 'Original' : 'SD', clean);
     $('modal-zoom').disabled = false;
     modalPhotoMeta = {
       name,
       bytes,
+      saved,
       encoded,
       title,
+      hasClean: Boolean(hasClean),
+      clean,
       cacheKey,
       sdDims: isFullOriginal ? '' : dims,
       fullDims: isFullOriginal ? dims : '',
@@ -1319,6 +1379,11 @@ async function openPhoto(name, bytes, saved) {
       depthUnavailable: !hasHdOption,
     };
     syncModalViewButtons();
+    if (initialMode === 'hd' && !isFullOriginal && hasHdOption) {
+      void loadOriginalPhoto();
+    } else if (initialMode === 'depth' && hasHdOption) {
+      void toggleDepthView();
+    }
   } catch {
     if (request.signal.aborted) return;
     $('modal-status').textContent = 'Preview unavailable. You can still download the original.';
@@ -1344,6 +1409,7 @@ $('photo-dialog').addEventListener('close', () => {
   setModalSdState('hidden');
   setModalHdState('hidden');
   setModalDepthState('hidden');
+  setModalTrafficState(false, false, false);
   const legend = $('modal-depth-legend');
   if (legend) legend.hidden = true;
   $('modal-photo').removeAttribute('src');
@@ -1354,7 +1420,19 @@ $('photo-dialog').addEventListener('close', () => {
   if (modalDepthUrl) URL.revokeObjectURL(modalDepthUrl);
   modalDepthUrl = null;
 });
+function switchModalClean(nextClean) {
+  if (!modalPhotoMeta || !modalPhotoMeta.hasClean) return;
+  const targetClean = Boolean(nextClean);
+  if (targetClean === modalPhotoMeta.clean) return;
+  modalPreferClean = targetClean;
+  const { name, bytes, saved, hasClean } = modalPhotoMeta;
+  const keepMode = modalViewMode;
+  void openPhoto(name, bytes, saved, hasClean, keepMode, true);
+}
 $('modal-close').onclick = () => $('photo-dialog').close();
+$('modal-traffic-on').onclick = () => switchModalClean(false);
+$('modal-traffic-off').onclick = () => switchModalClean(true);
+$('modal-traffic-switch').onclick = () => switchModalClean(!modalPhotoMeta?.clean);
 $('modal-sd').onclick = () => void showSdView();
 $('modal-hd').onclick = () => void loadOriginalPhoto();
 $('modal-depth').onclick = () => void toggleDepthView();
@@ -1386,16 +1464,20 @@ function togglePhotoZoom(event) {
 $('modal-zoom').onclick = togglePhotoZoom;
 $('modal-photo').onclick = togglePhotoZoom;
 $('modal-download').onclick = () => {
+  const cleanSuffix = modalPhotoMeta?.clean ? '-no-traffic' : '';
   if (modalViewMode === 'depth' && modalPhotoMeta?.depthBlob) {
-    triggerBlobDownload(modalPhotoMeta.depthBlob, `${fileStem(modalName)}-depth-jet.jpg`);
+    triggerBlobDownload(modalPhotoMeta.depthBlob, `${fileStem(modalName)}${cleanSuffix}-depth-jet.jpg`);
     return;
   }
   if (modalViewMode === 'sd' && modalSdBlob) {
-    triggerBlobDownload(modalSdBlob, `${fileStem(modalName)}-sd.jpg`);
+    triggerBlobDownload(modalSdBlob, `${fileStem(modalName)}${cleanSuffix}-sd.jpg`);
     return;
   }
   if (modalViewMode === 'hd' && modalHdBlob) {
-    triggerBlobDownload(modalHdBlob, String(modalName || 'photo.jpg').split('/').pop());
+    const filename = modalPhotoMeta?.clean
+      ? `${fileStem(modalName)}-no-traffic.jpg`
+      : String(modalName || 'photo.jpg').split('/').pop();
+    triggerBlobDownload(modalHdBlob, filename);
     return;
   }
   downloadPhoto(modalName).catch(error => { $('modal-status').hidden = false; $('modal-status').textContent = error.message; });
@@ -1782,14 +1864,14 @@ function renderPhotos(resetScroll = false) {
     }, {root: grid, rootMargin: '0px 320px'});
   }
   grid.replaceChildren();
-  for (const {name, saved, bytes, scheduled} of visible) {
+  for (const {name, saved, bytes, scheduled, hasClean} of visible) {
       const item = document.createElement('div'); item.className = 'photo';
       const thumbKey = `${name}:${saved}:${bytes}`;
       const thumb = document.createElement('img'); thumb.alt = ''; thumb.decoding = 'async';
       thumb.dataset.name = name; thumb.dataset.thumbKey = thumbKey;
       thumb.addEventListener('error', () => thumb.remove(), {once: true});
       const view = document.createElement('button'); view.className = 'photo-view'; view.title = 'Open this photo at full resolution'; view.setAttribute('aria-label', `Open ${name} at full resolution`); view.append(thumb);
-      view.onclick = () => openPhoto(name, bytes, saved);
+      view.onclick = () => openPhoto(name, bytes, saved, Boolean(hasClean));
       const filename = document.createElement('div'); filename.className = 'photo-name'; filename.textContent = name.split('/').pop(); filename.title = filename.textContent;
       const date = new Date(saved * 1000);
       const time = document.createElement('time'); time.dateTime = date.toISOString(); time.textContent = 'Saved ' + stamp.format(date); time.title = time.textContent;

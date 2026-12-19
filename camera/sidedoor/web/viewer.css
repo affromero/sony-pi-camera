@@ -349,6 +349,47 @@ button[type="submit"]:hover, #save-passkey:hover { background: #004fa8; }
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+.photo-traffic {
+  display: inline-flex;
+  align-items: center;
+  gap: .15rem;
+  padding: .16rem .3rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #ececf0;
+}
+.photo-traffic[hidden] { display: none; }
+.photo-traffic-btn {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.75rem;
+  padding: .15rem .4rem;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--quiet);
+  font-size: .78rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.photo-traffic-btn[aria-pressed="true"] { color: var(--ink); }
+.photo-traffic-btn:hover { color: var(--ink); }
+.photo-traffic-switch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.2rem;
+  height: 1.25rem;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  cursor: pointer;
+  flex: none;
+}
+.photo-traffic-switch svg { display: block; width: 100%; height: 100%; }
 .photo-hd-btn {
   display: inline-flex;
   align-items: center;

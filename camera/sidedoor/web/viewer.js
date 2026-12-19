@@ -1,3 +1,4 @@
+import { mountLottieToggle } from './lottie-controls.js';
 import { post } from './request.js';
 import { filterAndSortPhotos } from './photo-filter.js';
 import { mountTimelapse } from './timelapse.js';
@@ -35,6 +36,14 @@ const photoPrev = byId('photo-prev');
 const photoNext = byId('photo-next');
 const photoCounter = byId('photo-counter');
 const photoResolution = byId('photo-resolution');
+const photoTraffic = byId('photo-traffic');
+const photoTrafficOn = byId('photo-traffic-on');
+const photoTrafficSwitch = byId('photo-traffic-switch');
+const photoTrafficOff = byId('photo-traffic-off');
+const photoTrafficLottie = mountLottieToggle(photoTrafficSwitch, {
+  src: '/lottie/toggle-switch-emerald.json',
+  initialOn: false,
+});
 const photoSd = byId('photo-sd');
 const photoHd = byId('photo-hd');
 const photoDepth = byId('photo-depth');
@@ -63,6 +72,7 @@ let photoHdUrl;
 let photoDepthUrl;
 let activeViewMode = 'sd';
 let activeLastPhotoMode = 'sd';
+let preferCleanPhoto = false;
 let photoTransitionRequest;
 const depthJetCache = new Map();
 const depthSourceCache = new Map();
@@ -567,20 +577,38 @@ function setPhotoDepthState(state, label = 'Depth', title = '') {
   if (text) text.textContent = label;
 }
 
+function setPhotoTrafficState({ visible = false, clean = false, animate = false } = {}) {
+  if (!photoTraffic) return;
+  photoTraffic.hidden = !visible;
+  photoTraffic.setAttribute('data-selected', clean ? '1' : '0');
+  photoTrafficOn?.setAttribute('aria-pressed', String(!clean));
+  photoTrafficOff?.setAttribute('aria-pressed', String(clean));
+  photoTrafficLottie.setOn(clean, animate);
+}
+
+function viewerResolutionText(dims, modeLabel, clean) {
+  const suffix = clean ? ' · No traffic' : '';
+  return `${dims} · ${modeLabel}${suffix}`;
+}
+
 function updateViewerDownloadLink() {
   if (!photoDownload || !activePhotoMeta) return;
+  const cleanSuffix = activePhotoMeta.clean ? '-no-traffic' : '';
+  const cleanDesc = activePhotoMeta.clean ? ' (No traffic)' : '';
   if (activeViewMode === 'depth' && photoDepthUrl) {
     photoDownload.href = photoDepthUrl;
-    photoDownload.download = `${photoStem(activePhotoMeta.name)}-depth-jet.jpg`;
-    photoDownload.title = `Download the Jet colormap depth map currently shown (${activePhotoMeta.depthDims}, JPEG)`;
+    photoDownload.download = `${photoStem(activePhotoMeta.name)}${cleanSuffix}-depth-jet.jpg`;
+    photoDownload.title = `Download the Jet colormap depth map currently shown${cleanDesc} (${activePhotoMeta.depthDims}, JPEG)`;
   } else if (activeViewMode === 'hd' && photoHdUrl) {
     photoDownload.href = photoHdUrl;
-    photoDownload.download = activePhotoMeta.name.split('/').at(-1);
-    photoDownload.title = `Download the full-resolution original photo currently shown (${activePhotoMeta.fullDims || activePhotoMeta.sdDims}, ${fileSize(activePhotoMeta.bytes)})`;
+    photoDownload.download = activePhotoMeta.clean
+      ? `${photoStem(activePhotoMeta.name)}-no-traffic.jpg`
+      : activePhotoMeta.name.split('/').at(-1);
+    photoDownload.title = `Download the full-resolution photo currently shown${cleanDesc} (${activePhotoMeta.fullDims || activePhotoMeta.sdDims}, ${fileSize(activePhotoMeta.bytes)})`;
   } else if (photoSdUrl) {
     photoDownload.href = photoSdUrl;
-    photoDownload.download = `${photoStem(activePhotoMeta.name)}-sd.jpg`;
-    photoDownload.title = `Download the SD preview image currently shown (${activePhotoMeta.sdDims}). Click HD first to download the full-resolution original.`;
+    photoDownload.download = `${photoStem(activePhotoMeta.name)}${cleanSuffix}-sd.jpg`;
+    photoDownload.title = `Download the SD preview image currently shown${cleanDesc} (${activePhotoMeta.sdDims}). Click HD first to download the full-resolution original.`;
   }
 }
 
@@ -648,15 +676,16 @@ async function showViewerSdMode({ animate = true } = {}) {
   if (activeViewMode === 'sd' && !photoTransitionRequest && !photoHdRequest) return;
   const fromMode = activeViewMode;
   abortViewerTransition();
-  const { name, encoded, cacheKey } = activePhotoMeta;
+  const { name, encoded, cacheKey, clean } = activePhotoMeta;
+  const cleanQuery = clean ? '?clean=1' : '';
   const request = new AbortController();
   photoTransitionRequest = request;
   try {
-    const depthPromise = animate ? fetchViewerDepthImage(encoded, request.signal, cacheKey) : Promise.resolve(null);
+    const depthPromise = animate ? fetchViewerDepthImage(encoded, request.signal, cacheKey, clean) : Promise.resolve(null);
     let sdImg = null;
     if (!photoSdUrl) {
       setPhotoSdState('loading', 'SD…', 'Loading fast SD preview…');
-      const response = await fetch('/photo/' + encoded, { signal: request.signal });
+      const response = await fetch('/photo/' + encoded + cleanQuery, { signal: request.signal });
       if (!response.ok || request.signal.aborted || !photoDialog.open || activePhotoName !== name) return;
       const blob = await response.blob();
       if (request.signal.aborted || !photoDialog.open || activePhotoName !== name) return;
@@ -687,7 +716,7 @@ async function showViewerSdMode({ animate = true } = {}) {
     activeLastPhotoMode = 'sd';
     if (photoResolution) {
       photoResolution.hidden = false;
-      photoResolution.textContent = `${activePhotoMeta.sdDims} · SD`;
+      photoResolution.textContent = viewerResolutionText(activePhotoMeta.sdDims, 'SD', clean);
     }
     syncViewerViewButtons();
   } catch {
@@ -702,12 +731,12 @@ async function showViewerHdMode({ animate = true } = {}) {
   if (activeViewMode === 'hd' && !photoTransitionRequest && !photoHdRequest) return;
   const fromMode = activeViewMode;
   abortViewerTransition();
-  const { name, encoded, cacheKey } = activePhotoMeta;
+  const { name, encoded, cacheKey, clean } = activePhotoMeta;
   const request = new AbortController();
   photoTransitionRequest = request;
   try {
     if (animate && fromMode !== 'hd') {
-      const depthImg = await fetchViewerDepthImage(encoded, request.signal, cacheKey);
+      const depthImg = await fetchViewerDepthImage(encoded, request.signal, cacheKey, clean);
       if (request.signal.aborted || !photoDialog.open || activePhotoName !== name) return;
       const isFromDepth = fromMode === 'depth';
       await runViewerDepthTransition({
@@ -727,7 +756,7 @@ async function showViewerHdMode({ animate = true } = {}) {
     activeLastPhotoMode = 'hd';
     if (photoResolution) {
       photoResolution.hidden = false;
-      photoResolution.textContent = `${activePhotoMeta.fullDims} · Original`;
+      photoResolution.textContent = viewerResolutionText(activePhotoMeta.fullDims, 'Original', clean);
     }
     syncViewerViewButtons();
   } catch {
@@ -753,7 +782,7 @@ async function toggleViewerDepthView() {
     return;
   }
   abortViewerTransition();
-  const { name, encoded, cacheKey } = activePhotoMeta;
+  const { name, encoded, cacheKey, clean } = activePhotoMeta;
   const request = new AbortController();
   photoTransitionRequest = request;
   setPhotoDepthState('loading', 'Depth…', 'Loading Apple Depth Pro 2 depth map…');
@@ -761,7 +790,7 @@ async function toggleViewerDepthView() {
     let depthImg = depthSourceCache.get(cacheKey) || null;
     let jet = depthJetCache.get(cacheKey);
     if (!jet || !depthImg) {
-      depthImg = depthImg || await fetchViewerDepthImage(encoded, request.signal, cacheKey);
+      depthImg = depthImg || await fetchViewerDepthImage(encoded, request.signal, cacheKey, clean);
       if (request.signal.aborted || !photoDialog.open || activePhotoName !== name) return;
       if (!depthImg) {
         activePhotoMeta.depthUnavailable = true;
@@ -808,7 +837,7 @@ async function toggleViewerDepthView() {
     if (photoDepthLegend) photoDepthLegend.hidden = false;
     if (photoResolution) {
       photoResolution.hidden = false;
-      photoResolution.textContent = `${activePhotoMeta.depthDims} · Depth (Jet)`;
+      photoResolution.textContent = viewerResolutionText(activePhotoMeta.depthDims, 'Depth (Jet)', clean);
     }
     syncViewerViewButtons();
   } catch {
@@ -867,7 +896,9 @@ function stepPhotoDialog(delta) {
   const targetIndex = activePhotoIndex + delta;
   if (targetIndex < 0 || targetIndex >= visiblePhotos.length) return;
   const target = visiblePhotos[targetIndex];
-  void openPhoto(target.name, encodeURIComponent(target.name), target.bytes, target.saved);
+  void openPhoto(target.name, encodeURIComponent(target.name), target.bytes, target.saved, {
+    hasClean: Boolean(target.hasClean),
+  });
 }
 
 let viewerHdSplashCancel = null;
@@ -1138,11 +1169,11 @@ function playViewerDepthSplash({
   });
 }
 
-async function fetchViewerDepthImage(encoded, signal, cacheKey) {
+async function fetchViewerDepthImage(encoded, signal, cacheKey, clean = false) {
   if (cacheKey && depthSourceCache.has(cacheKey)) return depthSourceCache.get(cacheKey);
   let url;
   try {
-    const response = await fetch('/depth/' + encoded, { signal });
+    const response = await fetch('/depth/' + encoded + (clean ? '?clean=1' : ''), { signal });
     if (!response.ok || signal.aborted) return null;
     const blob = await response.blob();
     if (signal.aborted) return null;
@@ -1169,6 +1200,7 @@ function clearPhoto() {
   setPhotoSdState('hidden');
   setPhotoHdState('hidden');
   setPhotoDepthState('hidden');
+  setPhotoTrafficState({ visible: false, clean: false, animate: false });
   if (photoDepthLegend) photoDepthLegend.hidden = true;
   photoFull.classList.remove('hd-revealed');
   photoFull.removeAttribute('src');
@@ -1189,13 +1221,14 @@ async function loadOriginalViewerPhoto() {
   }
   const fromMode = activeViewMode;
   abortViewerTransition();
-  const { name, encoded, bytes, cacheKey, sdDims } = activePhotoMeta;
+  const { name, encoded, bytes, cacheKey, sdDims, clean } = activePhotoMeta;
+  const cleanQuery = clean ? '?clean=1' : '';
   const request = new AbortController();
   photoHdRequest = request;
   setPhotoHdState('loading', 'HD 0%', 'Loading full-resolution original…');
   try {
-    const depthPromise = fetchViewerDepthImage(encoded, request.signal, cacheKey);
-    const fullResponse = await fetch('/download/' + encoded, { signal: request.signal });
+    const depthPromise = fetchViewerDepthImage(encoded, request.signal, cacheKey, clean);
+    const fullResponse = await fetch('/download/' + encoded + cleanQuery, { signal: request.signal });
     if (request.signal.aborted || !photoDialog.open || activePhotoName !== name) return;
     if (fullResponse.status === 401) return locked();
     if (!fullResponse.ok || !fullResponse.body) throw new Error('Original unavailable');
@@ -1264,38 +1297,41 @@ async function loadOriginalViewerPhoto() {
     photoFull.src = upgradedUrl;
     storePhotoCache(cacheKey, fullBlob, true);
     const fullDims = activePhotoMeta.fullDims;
-    if (photoResolution) photoResolution.textContent = `${fullDims} · Original`;
+    if (photoResolution) photoResolution.textContent = viewerResolutionText(fullDims, 'Original', clean);
     syncViewerViewButtons();
   } catch {
     if (!request.signal.aborted && photoDialog.open && activePhotoName === name) {
       setPhotoHdState('available', 'HD', `Retry loading full-resolution original (${fileSize(bytes)})`);
-      if (photoResolution) photoResolution.textContent = `${sdDims} · SD`;
+      if (photoResolution) photoResolution.textContent = viewerResolutionText(sdDims, 'SD', clean);
     }
   } finally {
     if (photoHdRequest === request) photoHdRequest = undefined;
   }
 }
 
-async function openPhoto(name, encoded, bytes, saved) {
+async function openPhoto(name, encoded, bytes, saved, { hasClean = false, initialMode = null, animateTraffic = false } = {}) {
   clearPhoto();
   const request = new AbortController();
   photoRequest = request;
   activePhotoName = name;
   updatePhotoDialogNav();
   const original = /\.(jpe?g|png|webp)$/i.test(name);
+  const clean = Boolean(original && hasClean && preferCleanPhoto);
+  const cleanQuery = clean ? '?clean=1' : '';
+  setPhotoTrafficState({ visible: Boolean(original && hasClean), clean, animate: animateTraffic });
   byId('photo-title').textContent = name.split('/').at(-1);
   if (photoResolution) {
     photoResolution.hidden = true;
     photoResolution.textContent = '';
   }
-  byId('photo-download').href = '/download/' + encoded;
+  byId('photo-download').href = '/download/' + encoded + cleanQuery;
   photoFull.alt = name.split('/').at(-1);
   photoStatus.textContent = '';
   photoLoading.hidden = false;
   showPhotoProgress(0, original ? bytes : 0);
   if (!photoDialog.open) photoDialog.showModal();
   void refreshPreview();
-  const cacheKey = JSON.stringify([name, bytes, saved]);
+  const cacheKey = JSON.stringify([name, bytes, saved, clean ? 'clean' : 'raw']);
   try {
     const cached = photoCache.get(cacheKey);
     const validCache = cached?.expires > Date.now() ? cached : undefined;
@@ -1303,7 +1339,7 @@ async function openPhoto(name, encoded, bytes, saved) {
     let isFullOriginal = Boolean(validCache?.hdBlob);
     const cacheHit = Boolean(blob);
     if (!blob) {
-      const response = await fetch((original ? '/photo/' : '/thumbnail/') + encoded, { signal: request.signal });
+      const response = await fetch((original ? '/photo/' : '/thumbnail/') + encoded + (original ? cleanQuery : ''), { signal: request.signal });
       if (request.signal.aborted || !photoDialog.open) return;
       if (response.status === 401) return locked();
       if (!response.ok) throw new Error('Photo request failed');
@@ -1353,7 +1389,7 @@ async function openPhoto(name, encoded, bytes, saved) {
     const canUpgrade = original && !isFullOriginal;
     if (photoResolution && original) {
       photoResolution.hidden = false;
-      photoResolution.textContent = canUpgrade ? `${dims} · SD` : `${dims} · Original`;
+      photoResolution.textContent = viewerResolutionText(dims, canUpgrade ? 'SD' : 'Original', clean);
     }
     if (original) {
       activeViewMode = canUpgrade ? 'sd' : 'hd';
@@ -1362,6 +1398,9 @@ async function openPhoto(name, encoded, bytes, saved) {
         name,
         encoded,
         bytes,
+        saved,
+        hasClean: Boolean(hasClean),
+        clean,
         cacheKey,
         sdDims: isFullOriginal ? '' : dims,
         fullDims: isFullOriginal ? dims : '',
@@ -1370,6 +1409,11 @@ async function openPhoto(name, encoded, bytes, saved) {
         depthUnavailable: false,
       };
       syncViewerViewButtons();
+      if (initialMode === 'hd' && !isFullOriginal) {
+        void loadOriginalViewerPhoto();
+      } else if (initialMode === 'depth') {
+        void toggleViewerDepthView();
+      }
     }
   } catch {
     if (!request.signal.aborted)
@@ -1390,6 +1434,23 @@ photoDialog.addEventListener('close', () => {
 photoDialog.addEventListener('click', (event) => {
   if (event.target === photoDialog) photoDialog.close();
 });
+function switchViewerClean(nextClean) {
+  if (!activePhotoMeta || !activePhotoMeta.hasClean) return;
+  const targetClean = Boolean(nextClean);
+  if (targetClean === activePhotoMeta.clean) return;
+  preferCleanPhoto = targetClean;
+  const { name, encoded, bytes, saved, hasClean } = activePhotoMeta;
+  const keepMode = activeViewMode;
+  void openPhoto(name, encoded, bytes, saved, {
+    hasClean,
+    initialMode: keepMode,
+    animateTraffic: true,
+  });
+}
+
+photoTrafficOn?.addEventListener('click', () => switchViewerClean(false));
+photoTrafficOff?.addEventListener('click', () => switchViewerClean(true));
+photoTrafficSwitch?.addEventListener('click', () => switchViewerClean(!activePhotoMeta?.clean));
 photoSd?.addEventListener('click', () => void showViewerSdMode());
 photoHd?.addEventListener('click', () => void loadOriginalViewerPhoto());
 photoDepth?.addEventListener('click', () => void toggleViewerDepthView());
@@ -1507,13 +1568,13 @@ function renderPhotos({ resetScroll = false } = {}) {
   thumbObserver = undefined;
   const observer = ensureThumbObserver();
   const imagesToLoad = [];
-  const rows = filtered.map(({ name, bytes, saved, scheduled }) => {
+  const rows = filtered.map(({ name, bytes, saved, scheduled, hasClean }) => {
     const row = document.createElement('li');
     const link = document.createElement('button');
     const encoded = encodeURIComponent(name);
     const thumbKey = `${name}:${saved ?? ''}:${bytes ?? ''}`;
     link.type = 'button';
-    link.onclick = () => openPhoto(name, encoded, bytes, saved);
+    link.onclick = () => openPhoto(name, encoded, bytes, saved, { hasClean: Boolean(hasClean) });
     link.className = 'photo-link';
     link.title = name;
     const thumb = document.createElement('span');

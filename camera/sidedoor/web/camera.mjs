@@ -105,13 +105,14 @@ export function createCamera({ port, cameraToken, upstream: upstreamUrl, archive
     return { status: result.status, data: { error: result.status === 409 ? 'Camera busy.' : 'Camera request failed.' } };
   }
 
-  async function download(name, response, inline = false) {
+  async function download(name, response, inline = false, clean = false) {
     if (archive?.hasPhotos) {
       const localStatus = inline
-        ? await archive.display(name, response)
-        : await archive.download(name, response);
+        ? await archive.display(name, response, { clean })
+        : await archive.download(name, response, { clean });
       if (localStatus !== null) return localStatus;
     }
+    if (clean) return 404;
     if (downloads >= 2) return 429;
     downloads++;
     const disconnect = new AbortController();
@@ -232,8 +233,8 @@ export function createCamera({ port, cameraToken, upstream: upstreamUrl, archive
     return archive.timelapsePoster(id, response);
   }
 
-  async function depth(name) {
-    if (archive?.hasPhotos) return archive.depth(name);
+  async function depth(name, clean = false) {
+    if (archive?.hasPhotos) return archive.depth(name, { clean });
     return null;
   }
 

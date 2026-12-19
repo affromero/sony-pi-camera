@@ -53,6 +53,12 @@ export function parseByteRange(header, size) {
   return { kind: 'partial', start, end };
 }
 
+function cleanDownloadName(name) {
+  const filename = name.split('/').at(-1);
+  const dot = filename.lastIndexOf('.');
+  return dot > 0 ? `${filename.slice(0, dot)}-no-traffic.jpg` : `${filename}-no-traffic.jpg`;
+}
+
 function contentDisposition(inline, name) {
   const filename = name.split('/').at(-1);
   const encoded = encodeURIComponent(filename).replace(/['()*]/g, (char) =>
@@ -192,6 +198,15 @@ export function createArchive({
     } catch {
       return [];
     }
+    let cleanKeys = new Set();
+    if (cacheDir) {
+      try {
+        const cleanEntries = await readdir(join(cacheDir, 'clean'));
+        cleanKeys = new Set(cleanEntries.filter((item) => item.endsWith('.jpg') && !item.startsWith('.')));
+      } catch {
+        cleanKeys = new Set();
+      }
+    }
     const entries = [];
     async function walk(directory, prefix) {
       let dirents;
@@ -216,11 +231,13 @@ export function createArchive({
         }
         if (!info.isFile()) continue;
         const badge = BADGE_RE.exec(dirent.name);
+        const relName = prefix + dirent.name;
         entries.push({
-          name: prefix + dirent.name,
+          name: relName,
           saved: info.mtimeMs / 1000,
           bytes: info.size,
           scheduled: badge ? badge[1] : false,
+          hasClean: cleanKeys.has(cacheKey(relName)),
         });
       }
     }
@@ -296,7 +313,38 @@ export function createArchive({
     }
   }
 
-  async function display(name, response) {
+  async function resolveCleanPlate(name) {
+    if (!cacheDir) return null;
+    const rawPath = await resolveSafeFile(photosDir, name);
+    if (!rawPath) return null;
+    const cleanPath = join(cacheDir, 'clean', cacheKey(name));
+    let cleanStat;
+    try {
+      cleanStat = await lstat(cleanPath);
+    } catch {
+      return null;
+    }
+    if (!cleanStat.isFile() || cleanStat.size === 0) return null;
+    return { path: cleanPath, stat: cleanStat };
+  }
+
+  async function display(name, response, { clean = false } = {}) {
+    if (clean) {
+      const cleanPlate = await resolveCleanPlate(name);
+      if (!cleanPlate) return 404;
+      let targetPath = cleanPlate.path;
+      try {
+        const cached = await ensureCached('clean-display', name, cleanPlate.path, cleanPlate.stat, DISPLAY_MAX_DIM);
+        if (cached) targetPath = cached;
+      } catch {
+        targetPath = cleanPlate.path;
+      }
+      return streamFile(targetPath, response, {
+        'Content-Type': 'image/jpeg',
+        'Cross-Origin-Resource-Policy': 'same-origin',
+        'Content-Disposition': contentDisposition(true, cleanDownloadName(name)),
+      });
+    }
     const sourcePath = await resolveSafeFile(photosDir, name);
     if (!sourcePath) return null;
     const ext = extname(sourcePath).toLowerCase();
@@ -330,7 +378,15 @@ export function createArchive({
     });
   }
 
-  async function download(name, response) {
+  async function download(name, response, { clean = false } = {}) {
+    if (clean) {
+      const cleanPlate = await resolveCleanPlate(name);
+      if (!cleanPlate) return 404;
+      return streamFile(cleanPlate.path, response, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Disposition': contentDisposition(false, cleanDownloadName(name)),
+      });
+    }
     const sourcePath = await resolveSafeFile(photosDir, name);
     if (!sourcePath) return null;
     return streamFile(sourcePath, response, {
@@ -339,11 +395,11 @@ export function createArchive({
     });
   }
 
-  async function depth(name) {
+  async function depth(name, { clean = false } = {}) {
     if (!cacheDir) return null;
     const sourcePath = await resolveSafeFile(photosDir, name);
     if (!sourcePath) return null;
-    const depthPath = join(cacheDir, 'depth', cacheKey(name));
+    const depthPath = join(cacheDir, clean ? 'clean-depth' : 'depth', cacheKey(name));
     const opened = await openRegular(depthPath);
     if (!opened) return null;
     try {
@@ -366,6 +422,9 @@ export function createArchive({
       await unlink(join(cacheDir, 'thumbs', key)).catch(() => {});
       await unlink(join(cacheDir, 'display', key)).catch(() => {});
       await unlink(join(cacheDir, 'depth', key)).catch(() => {});
+      await unlink(join(cacheDir, 'clean', key)).catch(() => {});
+      await unlink(join(cacheDir, 'clean-display', key)).catch(() => {});
+      await unlink(join(cacheDir, 'clean-depth', key)).catch(() => {});
     }
   }
 
