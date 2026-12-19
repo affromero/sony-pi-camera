@@ -5,6 +5,8 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import stat
+import sys
 import tempfile
 import unittest
 from collections.abc import Sequence
@@ -31,6 +33,18 @@ from camera.clean.sync import (
 def _make_photo(path: Path, color: tuple[int, int, int]) -> None:
     """Create a small JPEG still on disk."""
     Image.new("RGB", (160, 120), color).save(path, "JPEG")
+
+
+def _make_fake_ffmpeg(path: Path) -> str:
+    """Create an executable stub writing fake MP4 bytes to argv[-1]."""
+    script = (
+        f"#!{sys.executable}\n"
+        "import pathlib, sys\n"
+        "pathlib.Path(sys.argv[-1]).write_bytes(b'fake-clean-mp4')\n"
+    )
+    path.write_text(script, encoding="utf-8")
+    path.chmod(stat.S_IRWXU)
+    return str(path)
 
 
 class CleanSyncTest(unittest.TestCase):
@@ -119,8 +133,12 @@ class CleanSyncTest(unittest.TestCase):
                 self.assertEqual(len(neighbors), 1)
                 return target.copy()
 
+            fake_ffmpeg = _make_fake_ffmpeg(root / "fake-ffmpeg.py")
             cfg = CleanSyncConfig(
-                photos_dir=photos, cache_dir=cache, output_dir=output
+                photos_dir=photos,
+                cache_dir=cache,
+                output_dir=output,
+                ffmpeg_bin=fake_ffmpeg,
             )
             report = sync_clean_timelapses(
                 cfg, masker_factory=fake_masker_factory, cleaner=fake_cleaner
