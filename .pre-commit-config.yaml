@@ -4,6 +4,7 @@ repos:
     hooks:
       - id: trailing-whitespace
       - id: end-of-file-fixer
+        exclude: ^camera/sidedoor/web/vendor/
       - id: mixed-line-ending
         args: [--fix, lf]
       - id: check-yaml
@@ -32,7 +33,7 @@ repos:
         entry: camera/sidedoor/node_modules/.bin/eslint --config camera/sidedoor/eslint.config.mjs --max-warnings 0 camera tests
         language: system
         files: '^(?:(camera|tests)/.*\.(js|mjs)|camera/sidedoor/package(-lock)?\.json)$'
-        exclude: '^camera/sidedoor/web/admin-qr\.js$'
+        exclude: '^camera/sidedoor/web/(?:admin-qr\.js|vendor/)'
         pass_filenames: false
       - id: rustfmt
         name: Rust formatting (rustfmt)

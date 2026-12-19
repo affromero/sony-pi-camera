@@ -1,3 +1,4 @@
+import { upgradeCheckboxes } from './lottie-controls.js';
 import { post } from './request.js';
 import { mountTimelapse } from './timelapse.js';
 
@@ -25,6 +26,7 @@ const qrCleanup = new Map();
 
 if (previewSleepSection) byId('preview-sleep-slot')?.replaceWith(previewSleepSection);
 if (aiSection) byId('schedule-ai-slot')?.replaceWith(aiSection);
+upgradeCheckboxes(document, { selector: 'label.checkbox-row input[type="checkbox"]' });
 
 function clearQr(container) {
   qrCleanup.get(container)?.();

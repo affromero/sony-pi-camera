@@ -59,37 +59,43 @@ main .timelapse {
 }
 
 .timelapse-segmented {
-  position: relative;
-  display: inline-grid;
-  grid-auto-flow: column;
-  grid-auto-columns: 1fr;
-  padding: .22rem;
+  display: inline-flex;
+  align-items: center;
+  gap: .15rem;
+  padding: .22rem .35rem;
+  border: 1px solid var(--line, #dcdce1);
   border-radius: 999px;
   background: var(--surface-subtle, #ececf0);
 }
 
-.timelapse-segmented::before {
-  content: '';
-  position: absolute;
-  inset: .22rem auto .22rem .22rem;
-  width: calc(50% - .22rem);
+.timelapse-lottie-switch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.55rem;
+  height: 1.45rem;
+  padding: 0;
+  border: 0;
   border-radius: 999px;
-  background: var(--paper, #fff);
-  box-shadow: 0 1px 3px #00000024;
-  transition: transform 160ms cubic-bezier(.22, 1, .36, 1), background-color 160ms ease;
-  pointer-events: none;
+  background: transparent;
+  cursor: pointer;
+  flex: none;
+  transition: opacity 150ms ease, transform 110ms cubic-bezier(.22, 1, .36, 1);
 }
 
-.timelapse-segmented[data-selected="1"]::before {
-  transform: translateX(100%);
+.timelapse-lottie-switch:active:not(:disabled) {
+  transform: scale(.94);
 }
 
-.timelapse-mode[data-selected="1"]::before {
-  background: var(--accent, #0062cc);
+.timelapse-lottie-switch:disabled {
+  opacity: .42;
+  cursor: not-allowed;
 }
 
-.timelapse-traffic[data-selected="1"]::before {
-  background: var(--ink, #1d1d1f);
+.timelapse-lottie-switch svg {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
 .timelapse-tabs[hidden],
@@ -115,19 +121,17 @@ main .timelapse {
 
 .timelapse-mode-btn,
 .timelapse-traffic-btn {
-  position: relative;
-  z-index: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 2.25rem;
-  padding: .32rem .8rem;
+  min-height: 2.15rem;
+  padding: .25rem .45rem;
   border: 0;
   border-radius: 999px;
   background: transparent;
   color: var(--quiet, #5e5e66);
   font: inherit;
-  font-size: .84rem;
+  font-size: .83rem;
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
@@ -158,14 +162,6 @@ main .timelapse {
 .timelapse-mode-btn[aria-pressed="true"],
 .timelapse-traffic-btn[aria-pressed="true"] {
   color: var(--ink, #1d1d1f);
-}
-
-.timelapse-mode-btn[data-mode="flow"][aria-pressed="true"] {
-  color: var(--accent-ink, #fff);
-}
-
-.timelapse-traffic-btn[data-traffic="off"][aria-pressed="true"] {
-  color: var(--paper, #fff);
 }
 
 .timelapse-mode-btn:disabled,
@@ -225,17 +221,48 @@ main .timelapse {
 .timelapse-loading {
   position: absolute;
   inset: auto auto .85rem .85rem;
-  display: inline-flex;
-  align-items: center;
-  gap: .5rem;
-  padding: .45rem .8rem;
-  border-radius: 999px;
-  background: #141418cc;
+  display: grid;
+  gap: .45rem;
+  min-width: 14.5rem;
+  max-width: calc(100% - 1.7rem);
+  padding: .6rem .85rem;
+  border: 1px solid #ffffff1c;
+  border-radius: .75rem;
+  background: #141418dc;
   color: #f4f4f6;
   font-size: .82rem;
   font-weight: 600;
-  backdrop-filter: blur(8px);
+  font-variant-numeric: tabular-nums;
+  backdrop-filter: blur(10px);
+  box-shadow: 0 6px 20px #00000040;
   pointer-events: none;
+}
+
+.timelapse-loading-row {
+  display: inline-flex;
+  align-items: center;
+  gap: .5rem;
+}
+
+.timelapse-progress {
+  width: 100%;
+  height: .3rem;
+  border-radius: 999px;
+  background: #ffffff26;
+  overflow: hidden;
+}
+
+.timelapse-progress[hidden] {
+  display: none;
+}
+
+.timelapse-progress-fill {
+  display: block;
+  width: 0%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #3b8eea, #34d399);
+  transition: width 120ms ease-out;
 }
 
 .timelapse-loading[hidden] {
@@ -243,12 +270,56 @@ main .timelapse {
 }
 
 .timelapse-spinner {
-  width: .85rem;
-  height: .85rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1rem;
+  height: 1rem;
   border: 2px solid #ffffff44;
   border-top-color: #fff;
   border-radius: 50%;
   animation: timelapse-spin .8s linear infinite;
+}
+
+.timelapse-spinner.has-lottie {
+  width: 1.15rem;
+  height: 1.15rem;
+  border: 0;
+  border-radius: 0;
+  animation: none;
+}
+
+.timelapse-spinner.has-lottie svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.timelapse-btn-icon {
+  display: none;
+  width: 1rem;
+  height: 1rem;
+  flex: none;
+}
+
+.timelapse-btn-icon.has-lottie {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.timelapse-btn-icon svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.timelapse-play-icon.has-lottie svg path {
+  fill: currentColor;
+}
+
+.timelapse-loop-icon.has-lottie svg path {
+  stroke: currentColor;
 }
 
 @keyframes timelapse-spin {
@@ -308,6 +379,7 @@ main .timelapse {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: .4rem;
   min-height: 2.35rem;
   padding: .4rem .8rem;
   border: 1px solid var(--line, #dcdce1);

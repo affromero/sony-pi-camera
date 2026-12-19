@@ -90,13 +90,21 @@ install -m 644 "$project_dir/camera.py" "$project_dir/camera.html" \
   "$project_dir/sun-picker.js" \
   "$project_dir/publish-lan-name.sh" \
   "$project_dir/transfer.py" "$project_dir/scheduled_capture.py" /opt/pi-camera/
-install -d -m 755 /opt/pi-camera/sidedoor/web
+install -d -m 755 /opt/pi-camera/sidedoor/web \
+  /opt/pi-camera/sidedoor/web/lottie \
+  /opt/pi-camera/sidedoor/web/vendor
 getent group sony-camera-viewer >/dev/null || groupadd --system sony-camera-viewer
 install -m 644 "$project_dir/sidedoor/advice.mjs" \
   "$project_dir/sidedoor/ai-cli.mjs" "$project_dir/sidedoor/ai-config.mjs" \
   "$project_dir/sidedoor/package.json" \
   "$project_dir/sidedoor/package-lock.json" /opt/pi-camera/sidedoor/
-install -m 644 "$project_dir/sidedoor/web/"* /opt/pi-camera/sidedoor/web/
+for web_file in "$project_dir/sidedoor/web/"*; do
+  if [ -f "$web_file" ]; then
+    install -m 644 "$web_file" /opt/pi-camera/sidedoor/web/
+  fi
+done
+install -m 644 "$project_dir/sidedoor/web/lottie/"* /opt/pi-camera/sidedoor/web/lottie/
+install -m 644 "$project_dir/sidedoor/web/vendor/"* /opt/pi-camera/sidedoor/web/vendor/
 install -m 644 "$project_dir/sony-pi-camera@.service" /etc/systemd/system/
 install -m 644 "$project_dir/pi-camera-transfer@.service" /etc/systemd/system/
 install -m 644 "$project_dir/sony-pi-capture@.service" \
