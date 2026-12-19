@@ -49,25 +49,42 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     title: 'Smooth video-diffusion transitions between consecutive photos',
   });
   const modeSwitch = el('div', {
-    className: 'timelapse-mode',
+    className: 'timelapse-mode timelapse-segmented',
     role: 'group',
     'aria-label': 'Timelapse playback mode',
+    'data-selected': '0',
   }, rawModeButton, flowModeButton);
   modeSwitch.hidden = true;
-  const trafficButton = el('button', {
+  const trafficOnButton = el('button', {
     type: 'button',
     className: 'timelapse-traffic-btn',
+    'data-traffic': 'on',
+    'aria-pressed': 'true',
+    textContent: 'Traffic',
+    title: 'Original scene with vehicles',
+  });
+  const trafficOffButton = el('button', {
+    type: 'button',
+    className: 'timelapse-traffic-btn',
+    'data-traffic': 'off',
     'aria-pressed': 'false',
     textContent: 'No traffic',
     title: 'Remove cars and trucks with SAM 3.1 clean plates',
   });
-  trafficButton.hidden = true;
-  const switchers = el('div', { className: 'timelapse-switchers' }, tabs, modeSwitch, trafficButton);
+  const trafficSwitch = el('div', {
+    className: 'timelapse-traffic timelapse-segmented',
+    role: 'group',
+    'aria-label': 'Timelapse vehicle filter',
+    'data-selected': '0',
+  }, trafficOnButton, trafficOffButton);
+  trafficSwitch.hidden = true;
+  const switchers = el('div', { className: 'timelapse-switchers' }, tabs, modeSwitch, trafficSwitch);
   const header = el('div', { className: 'timelapse-heading' },
     el('div', { className: 'timelapse-title' }, headingTitle, meta),
     switchers);
 
-  const video = el('video', { playsinline: '', preload: 'auto', loop: '' });
+  const video = el('video', { playsinline: '', muted: '', preload: 'auto', loop: '' });
+  video.muted = true;
   const loadingSpinner = el('span', { className: 'timelapse-spinner', 'aria-hidden': 'true' });
   const loadingText = el('span', { className: 'timelapse-loading-text' });
   const loadingOverlay = el('div', {
@@ -323,14 +340,15 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     const anyFlow = streams.some((item) => Boolean(item.flow || item.flowClean));
     const anyClean = streams.some((item) => Boolean(item.clean || item.flowClean));
     modeSwitch.hidden = !anyFlow;
-    trafficButton.hidden = !anyClean;
+    trafficSwitch.hidden = !anyClean;
     const current = activeStream();
     const media = resolveMedia(current);
     const isFlow = Boolean(media?.isFlow);
     const isClean = Boolean(media?.isClean);
     const canFlow = Boolean(current?.flow || current?.flowClean);
-    const canToggleClean = isFlow ? Boolean(current?.flowClean) : Boolean(current?.clean);
+    const canClean = isFlow ? Boolean(current?.flowClean) : Boolean(current?.clean);
 
+    modeSwitch.setAttribute('data-selected', isFlow ? '1' : '0');
     rawModeButton.setAttribute('aria-pressed', String(!isFlow));
     flowModeButton.setAttribute('aria-pressed', String(isFlow));
     flowModeButton.disabled = !canFlow;
@@ -338,10 +356,12 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
       ? 'Smooth video-diffusion transitions between consecutive photos'
       : 'Flow video is still building for this stream';
 
-    trafficButton.setAttribute('aria-pressed', String(isClean));
-    trafficButton.disabled = !canToggleClean && !isClean;
-    trafficButton.title = canToggleClean || isClean
-      ? 'Toggle cars and trucks removed with SAM 3.1 clean plates'
+    trafficSwitch.setAttribute('data-selected', isClean ? '1' : '0');
+    trafficOnButton.setAttribute('aria-pressed', String(!isClean));
+    trafficOffButton.setAttribute('aria-pressed', String(isClean));
+    trafficOffButton.disabled = !canClean && !isClean;
+    trafficOffButton.title = canClean || isClean
+      ? 'Remove cars and trucks with SAM 3.1 clean plates'
       : (isFlow
         ? 'No-traffic Flow video is still building for this stream'
         : 'No-traffic video is still building for this stream');
@@ -494,7 +514,7 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     updateReadout(target);
   }
 
-  async function preloadStreamBlob(stream, mediaBytes, version, mediaUrl) {
+  async function preloadStreamBlob(mediaBytes, version, mediaUrl) {
     if (
       typeof URL === 'undefined' ||
       typeof URL.createObjectURL !== 'function' ||
@@ -520,15 +540,8 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
         blobCache.delete(oldestKey);
         if (oldestUrl) URL.revokeObjectURL(oldestUrl);
       }
-      // Never interrupt active playback; keep the blob cached for future seeks/switches.
-      if (loadedVersion !== version || video.src === blobUrl || (!video.paused && !video.ended)) return;
-      const targetFrame = pendingSeekFrame ?? queuedSeekFrame ?? seekingFrame ?? currentFrameIndex(stream);
-      pendingSeekFrame = targetFrame;
-      seekingFrame = targetFrame;
-      queuedSeekFrame = null;
-      video.src = blobUrl;
-      video.load();
-      applySpeed();
+      // Keep the blob cached silently for future stream/variant switches without
+      // hot-swapping video.src out from under the active player.
     } catch {
       // Keep streaming directly over HTTP range requests if background preload fails.
     } finally {
@@ -539,8 +552,8 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
   function maybePreloadIdle() {
     if (!pendingPreload || !video.paused || video.readyState < 2) return;
     if (pendingPreload.version !== loadedVersion || blobCache.has(loadedVersion)) return;
-    const { stream, bytes, version, mediaUrl } = pendingPreload;
-    void preloadStreamBlob(stream, bytes, version, mediaUrl);
+    const { bytes, version, mediaUrl } = pendingPreload;
+    void preloadStreamBlob(bytes, version, mediaUrl);
   }
 
   function loadStream(stream, { force = false, preservePlayback = false, initialFrame = 0 } = {}) {
@@ -623,13 +636,13 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     if (!stream || (!stream.flow && !stream.flowClean)) return;
     switchVariant(() => { activeMode = 'flow'; });
   };
-  trafficButton.onclick = () => {
+  trafficOnButton.onclick = () => switchVariant(() => { noTraffic = false; });
+  trafficOffButton.onclick = () => {
     const stream = activeStream();
     const current = resolveMedia(stream);
     if (!stream || !current) return;
-    const nextNoTraffic = !current.isClean;
-    if (nextNoTraffic && (current.isFlow ? !stream.flowClean : !stream.clean)) return;
-    switchVariant(() => { noTraffic = nextNoTraffic; });
+    if (current.isFlow ? !stream.flowClean : !stream.clean) return;
+    switchVariant(() => { noTraffic = true; });
   };
 
   function renderTabs() {
@@ -685,8 +698,10 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
   function togglePlay() {
     if (!activeStream()) return;
     if (video.paused) {
+      abortPreload();
       applySpeed();
       void video.play().catch(() => {
+        setLoading('');
         status.textContent = 'Could not start playback. Try again.';
       });
     } else {
@@ -855,7 +870,7 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     seekingFrame = null;
     queuedSeekFrame = null;
     modeSwitch.hidden = true;
-    trafficButton.hidden = true;
+    trafficSwitch.hidden = true;
     setLoading('');
     video.pause();
     video.removeAttribute('src');

@@ -371,7 +371,7 @@ test('Raw/Flow and No traffic toggles hide when unavailable and switch all four 
   const { section: plainSection, player: plainPlayer } = setupEnvironment(t, SAMPLE_MANIFEST);
   await plainPlayer.refresh();
   assert.equal(plainSection.querySelector('.timelapse-mode').hidden, true);
-  assert.equal(plainSection.querySelector('.timelapse-traffic-btn').hidden, true);
+  assert.equal(plainSection.querySelector('.timelapse-traffic').hidden, true);
 
   const fullManifest = {
     updatedAt: 1797688285,
@@ -436,8 +436,9 @@ test('Raw/Flow and No traffic toggles hide when unavailable and switch all four 
   await player.refresh();
 
   const modeSwitch = section.querySelector('.timelapse-mode');
+  const trafficSwitch = section.querySelector('.timelapse-traffic');
   const [rawBtn, flowBtn] = section.querySelectorAll('.timelapse-mode-btn');
-  const trafficBtn = section.querySelector('.timelapse-traffic-btn');
+  const [trafficOnBtn, trafficOffBtn] = section.querySelectorAll('.timelapse-traffic-btn');
   const [sunriseTab, sunsetTab] = section.querySelectorAll('.timelapse-tab');
   const video = section.querySelector('video');
   const range = section.querySelector('input');
@@ -450,16 +451,17 @@ test('Raw/Flow and No traffic toggles hide when unavailable and switch all four 
 
   // Sunset has newest timestamp and no clean/flow yet: controls visible, Flow & No traffic disabled.
   assert.equal(modeSwitch.hidden, false);
-  assert.equal(trafficBtn.hidden, false);
+  assert.equal(trafficSwitch.hidden, false);
   assert.equal(sunsetTab.getAttribute('aria-pressed'), 'true');
   assert.equal(rawBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(trafficOnBtn.getAttribute('aria-pressed'), 'true');
   assert.equal(flowBtn.disabled, true);
-  assert.equal(trafficBtn.disabled, true);
+  assert.equal(trafficOffBtn.disabled, true);
 
   // Switch to sunrise (all 4 variants available), seek to photo index 3, toggle No traffic in Raw.
   sunriseTab.onclick();
   assert.equal(flowBtn.disabled, false);
-  assert.equal(trafficBtn.disabled, false);
+  assert.equal(trafficOffBtn.disabled, false);
   video.readyState = 4;
   video.duration = 4.0;
   video.videoWidth = 6000;
@@ -470,8 +472,10 @@ test('Raw/Flow and No traffic toggles hide when unavailable and switch all four 
   range.dispatch('change');
   assert.match(counter.textContent, /4 \/ 16$/);
 
-  trafficBtn.onclick();
-  assert.equal(trafficBtn.getAttribute('aria-pressed'), 'true');
+  trafficOffBtn.onclick();
+  assert.equal(trafficOffBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(trafficOnBtn.getAttribute('aria-pressed'), 'false');
+  assert.equal(trafficSwitch.getAttribute('data-selected'), '1');
   assert.equal(video.src, '/timelapse/sunrise/clean?v=clean1111222');
   assert.equal(range.value, '3');
   assert.match(meta.textContent, /No traffic/);
@@ -483,7 +487,8 @@ test('Raw/Flow and No traffic toggles hide when unavailable and switch all four 
   const playsBeforeFlow = video.playCalls;
   flowBtn.onclick();
   assert.equal(flowBtn.getAttribute('aria-pressed'), 'true');
-  assert.equal(trafficBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(modeSwitch.getAttribute('data-selected'), '1');
+  assert.equal(trafficOffBtn.getAttribute('aria-pressed'), 'true');
   assert.equal(video.src, '/timelapse/sunrise/flow-clean?v=555566667777');
   assert.equal(video.playCalls, playsBeforeFlow + 1);
   assert.equal(range.max, '240');
@@ -502,9 +507,11 @@ test('Raw/Flow and No traffic toggles hide when unavailable and switch all four 
   assert.equal(download.href, '/timelapse/sunrise/flow-clean/download');
   assert.equal(download.download, 'timelapse-sunrise-flow-clean.mp4');
 
-  // Toggle No traffic OFF while in Flow -> loads standard flow MP4 at same position.
-  trafficBtn.onclick();
-  assert.equal(trafficBtn.getAttribute('aria-pressed'), 'false');
+  // Toggle Traffic back ON while in Flow -> loads standard flow MP4 at same position.
+  trafficOnBtn.onclick();
+  assert.equal(trafficOnBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(trafficOffBtn.getAttribute('aria-pressed'), 'false');
+  assert.equal(trafficSwitch.getAttribute('data-selected'), '0');
   assert.equal(flowBtn.getAttribute('aria-pressed'), 'true');
   assert.equal(video.src, '/timelapse/sunrise/flow?v=111122223333');
   assert.equal(download.href, '/timelapse/sunrise/flow/download');
@@ -538,7 +545,7 @@ test('Raw/Flow and No traffic toggles hide when unavailable and switch all four 
   sunsetTab.onclick();
   assert.equal(rawBtn.getAttribute('aria-pressed'), 'true');
   assert.equal(flowBtn.disabled, true);
-  assert.equal(trafficBtn.disabled, true);
+  assert.equal(trafficOffBtn.disabled, true);
   assert.equal(video.src, '/timelapse/sunset?v=bbbbbbbbbbbb');
   assert.equal(download.href, '/timelapse/sunset/download?fps=3');
 
@@ -603,7 +610,7 @@ test('timelapse shows loading and buffering status without competing blob downlo
   const video = section.querySelector('video');
   const loading = section.querySelector('.timelapse-loading');
   const loadingText = section.querySelector('.timelapse-loading-text');
-  const trafficBtn = section.querySelector('.timelapse-traffic-btn');
+  const [, trafficOffBtn] = section.querySelectorAll('.timelapse-traffic-btn');
 
   // Initial load shows loading pill and does NOT fire a competing duplicate video fetch before loadeddata.
   assert.equal(loading.hidden, false);
@@ -611,7 +618,7 @@ test('timelapse shows loading and buffering status without competing blob downlo
   assert.deepEqual(fetchUrls, ['/timelapse']);
 
   // Switching to No traffic clears raw poster and explains what is loading.
-  trafficBtn.onclick();
+  trafficOffBtn.onclick();
   assert.equal(video.hasAttribute('poster'), false);
   assert.equal(loading.hidden, false);
   assert.match(loadingText.textContent, /Loading No traffic \(91\.0 MB\)/);
