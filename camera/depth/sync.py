@@ -237,7 +237,13 @@ def _build_depth_pro_2_estimator(
                 f_px = float(f_px) * (new_w / orig_w)
         with torch.inference_mode():
             output = model.infer(transform(image), f_px=f_px)
-            depth_tensor = output["depth"].float()
+            raw_depth = output.get("depth")
+            if raw_depth is not None:
+                depth_tensor = raw_depth.float()
+            else:
+                inv_depth = output["inverse_depth"].float()
+                inv_scale = max(float(inv_depth.max().item()), 1e-6)
+                depth_tensor = inv_scale / torch.clamp(inv_depth, min=1e-6)
             out_h, out_w = (
                 int(depth_tensor.shape[0]),
                 int(depth_tensor.shape[1]),
