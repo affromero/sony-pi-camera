@@ -49,8 +49,7 @@ main .timelapse {
   gap: .5rem;
 }
 
-.timelapse-tabs,
-.timelapse-mode {
+.timelapse-tabs {
   display: inline-flex;
   flex-wrap: wrap;
   gap: .25rem;
@@ -59,13 +58,46 @@ main .timelapse {
   background: var(--surface-subtle, #ececf0);
 }
 
+.timelapse-segmented {
+  position: relative;
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  padding: .22rem;
+  border-radius: 999px;
+  background: var(--surface-subtle, #ececf0);
+}
+
+.timelapse-segmented::before {
+  content: '';
+  position: absolute;
+  inset: .22rem auto .22rem .22rem;
+  width: calc(50% - .22rem);
+  border-radius: 999px;
+  background: var(--paper, #fff);
+  box-shadow: 0 1px 3px #00000024;
+  transition: transform 160ms cubic-bezier(.22, 1, .36, 1), background-color 160ms ease;
+  pointer-events: none;
+}
+
+.timelapse-segmented[data-selected="1"]::before {
+  transform: translateX(100%);
+}
+
+.timelapse-mode[data-selected="1"]::before {
+  background: var(--accent, #0062cc);
+}
+
+.timelapse-traffic[data-selected="1"]::before {
+  background: var(--ink, #1d1d1f);
+}
+
 .timelapse-tabs[hidden],
-.timelapse-mode[hidden] {
+.timelapse-segmented[hidden] {
   display: none;
 }
 
-.timelapse-tab,
-.timelapse-mode-btn {
+.timelapse-tab {
   display: inline-flex;
   align-items: center;
   gap: .4rem;
@@ -81,58 +113,65 @@ main .timelapse {
   cursor: pointer;
 }
 
-.timelapse-tab:hover,
-.timelapse-mode-btn:hover:not(:disabled) {
+.timelapse-mode-btn,
+.timelapse-traffic-btn {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.25rem;
+  padding: .32rem .8rem;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--quiet, #5e5e66);
+  font: inherit;
+  font-size: .84rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 160ms ease, transform 110ms cubic-bezier(.22, 1, .36, 1);
+}
+
+.timelapse-mode-btn:active:not(:disabled),
+.timelapse-traffic-btn:active:not(:disabled) {
+  transform: scale(.96);
+}
+
+.timelapse-tab:hover {
   background: var(--surface-hover, #e1e1e8);
   color: var(--ink, #1d1d1f);
 }
 
-.timelapse-tab[aria-pressed="true"],
-.timelapse-mode-btn[aria-pressed="true"] {
+.timelapse-mode-btn:hover:not(:disabled),
+.timelapse-traffic-btn:hover:not(:disabled) {
+  color: var(--ink, #1d1d1f);
+}
+
+.timelapse-tab[aria-pressed="true"] {
   background: var(--paper, #fff);
   color: var(--ink, #1d1d1f);
   box-shadow: 0 1px 2px #1d1d1f1a;
 }
 
+.timelapse-mode-btn[aria-pressed="true"],
+.timelapse-traffic-btn[aria-pressed="true"] {
+  color: var(--ink, #1d1d1f);
+}
+
 .timelapse-mode-btn[data-mode="flow"][aria-pressed="true"] {
-  background: var(--accent, #0062cc);
   color: var(--accent-ink, #fff);
+}
+
+.timelapse-traffic-btn[data-traffic="off"][aria-pressed="true"] {
+  color: var(--paper, #fff);
 }
 
 .timelapse-mode-btn:disabled,
 .timelapse-traffic-btn:disabled {
   opacity: .42;
   cursor: not-allowed;
-}
-
-.timelapse-traffic-btn {
-  display: inline-flex;
-  align-items: center;
-  min-height: 2.75rem;
-  padding: .35rem .8rem;
-  border: 1px solid var(--line, #dcdce1);
-  border-radius: .75rem;
-  background: var(--surface-subtle, #ececf0);
-  color: var(--quiet, #5e5e66);
-  font: inherit;
-  font-size: .85rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.timelapse-traffic-btn[hidden] {
-  display: none;
-}
-
-.timelapse-traffic-btn:hover:not(:disabled) {
-  background: var(--surface-hover, #e1e1e8);
-  color: var(--ink, #1d1d1f);
-}
-
-.timelapse-traffic-btn[aria-pressed="true"] {
-  background: var(--ink, #1d1d1f);
-  border-color: var(--ink, #1d1d1f);
-  color: var(--paper, #fff);
 }
 
 .timelapse-dot {
