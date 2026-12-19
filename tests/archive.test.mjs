@@ -376,3 +376,165 @@ test('relay forwards Range headers and timelapse routes require authentication o
   assert.equal(partial.headers['content-range'], 'bytes 2-5/10');
   assert.equal(partial.data.toString(), 'cdef');
 });
+
+test('timelapse manifest and routes serve clean, flow, and flow-clean MP4s with auth and range support', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'sony-camera-variant-routes-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const stateDir = join(root, 'state');
+  const timelapseDir = join(root, 'timelapse');
+  await mkdir(stateDir, { recursive: true });
+  await mkdir(timelapseDir, { recursive: true });
+  await initializeAdmin(stateDir, 'valid-admin-password');
+
+  await writeFile(join(timelapseDir, 'sun.mp4'), 'raw-sun-mp4');
+  await writeFile(join(timelapseDir, 'sun-clean.mp4'), 'clean-sun-mp4');
+  await writeFile(join(timelapseDir, 'sun-flow.mp4'), '0123456789flow!');
+  await writeFile(join(timelapseDir, 'sun-flow-clean.mp4'), '0123456789fcln!');
+  await writeFile(join(timelapseDir, 'sunset.mp4'), 'raw-sunset-mp4');
+  await writeFile(join(timelapseDir, 'manifest.json'), JSON.stringify({
+    updatedAt: 1797688285,
+    streams: [
+      { id: 'sun', label: 'Sun angle', frames: 2, fps: 4, duration: 0.5, bytes: 11, fingerprint: 'aaaa1111aaaa' },
+      { id: 'sunset', label: 'Sunset', frames: 2, fps: 4, duration: 0.5, bytes: 14, fingerprint: 'bbbb2222bbbb' },
+    ],
+  }));
+  await writeFile(join(timelapseDir, 'clean-manifest.json'), JSON.stringify({
+    updatedAt: 1797688295,
+    streams: [{
+      id: 'sun',
+      label: 'Sun angle',
+      frames: 2,
+      fps: 4,
+      width: 6000,
+      height: 4000,
+      duration: 0.5,
+      bytes: 13,
+      fingerprint: 'eeee5555eeee',
+      model: 'sam3.1',
+    }],
+  }));
+  await writeFile(join(timelapseDir, 'flow-manifest.json'), JSON.stringify({
+    updatedAt: 1797688300,
+    streams: [
+      {
+        id: 'sun',
+        label: 'Sun angle',
+        photos: 2,
+        frames: 17,
+        transitionFrames: 16,
+        fps: 24,
+        width: 1536,
+        height: 1024,
+        duration: 0.708,
+        bytes: 15,
+        from: 1797428936,
+        to: 1797457426,
+        timestamps: [1797428936, 1797457426],
+        fingerprint: 'cccc3333cccc',
+        model: 'ltx-2.3',
+      },
+      // Listed in manifest without a matching file on disk -> omitted safely.
+      {
+        id: 'sunset',
+        label: 'Sunset',
+        photos: 2,
+        frames: 17,
+        transitionFrames: 16,
+        fps: 24,
+        width: 1536,
+        height: 1024,
+        duration: 0.708,
+        bytes: 15,
+        fingerprint: 'dddd4444dddd',
+      },
+    ],
+  }));
+  await writeFile(join(timelapseDir, 'flow-clean-manifest.json'), JSON.stringify({
+    updatedAt: 1797688310,
+    streams: [{
+      id: 'sun',
+      label: 'Sun angle',
+      photos: 2,
+      frames: 17,
+      transitionFrames: 16,
+      fps: 24,
+      width: 1536,
+      height: 1024,
+      duration: 0.708,
+      bytes: 15,
+      from: 1797428936,
+      to: 1797457426,
+      timestamps: [1797428936, 1797457426],
+      fingerprint: 'ffff6666ffff',
+      model: 'ltx-2.3+sam3.1',
+    }],
+  }));
+
+  const archive = createArchive({ timelapseDir });
+  const camera = createCamera({ port: 9, cameraToken: 'token', archive });
+  const origin = 'https://camera.example.test';
+  const shared = await createViewer({ origin, directory: stateDir, camera, mode: 'shared' });
+  const socket = join(root, 'guest.sock');
+  await new Promise((resolve) => shared.listen(socket, resolve));
+  const relay = createRelay(socket);
+  t.after(() => { relay.close(); shared.close(); });
+  const port = await listen(relay);
+
+  assert.equal((await call(port, '/timelapse/sun/clean', { host: 'camera.example.test' })).status, 401);
+  assert.equal((await call(port, '/timelapse/sun/flow', { host: 'camera.example.test' })).status, 401);
+  assert.equal((await call(port, '/timelapse/sun/flow-clean', { host: 'camera.example.test' })).status, 401);
+
+  const login = await call(port, '/access/login', {
+    method: 'POST',
+    host: 'camera.example.test',
+    site: origin,
+    body: { password: 'valid-admin-password' },
+  });
+  assert.equal(login.status, 200);
+
+  const manifest = await call(port, '/timelapse', { host: 'camera.example.test', cookie: login.cookie });
+  assert.equal(manifest.status, 200);
+  const byId = Object.fromEntries(manifest.data.streams.map((item) => [item.id, item]));
+  assert.equal(byId.sun.clean.model, 'sam3.1');
+  assert.equal(byId.sun.flow.frames, 17);
+  assert.equal(byId.sun.flow.model, 'ltx-2.3');
+  assert.equal(byId.sun.flowClean.model, 'ltx-2.3+sam3.1');
+  assert.equal(byId.sunset.flow, undefined);
+
+  const cleanDownload = await call(port, '/timelapse/sun/clean/download', {
+    host: 'camera.example.test',
+    cookie: login.cookie,
+  });
+  assert.equal(cleanDownload.status, 200);
+  assert.match(cleanDownload.headers['content-disposition'], /attachment; filename="timelapse-sun-clean\.mp4"/);
+  assert.equal(cleanDownload.data.toString(), 'clean-sun-mp4');
+
+  const flowRange = await call(port, '/timelapse/sun/flow?v=cccc3333cccc', {
+    host: 'camera.example.test',
+    cookie: login.cookie,
+    extraHeaders: { Range: 'bytes=10-14' },
+  });
+  assert.equal(flowRange.status, 206);
+  assert.equal(flowRange.headers['content-range'], 'bytes 10-14/15');
+  assert.equal(flowRange.data.toString(), 'flow!');
+
+  const flowCleanDownload = await call(port, '/timelapse/sun/flow-clean/download', {
+    host: 'camera.example.test',
+    cookie: login.cookie,
+  });
+  assert.equal(flowCleanDownload.status, 200);
+  assert.match(flowCleanDownload.headers['content-disposition'], /attachment; filename="timelapse-sun-flow-clean\.mp4"/);
+  assert.equal(flowCleanDownload.data.toString(), '0123456789fcln!');
+
+  const missingFlow = await call(port, '/timelapse/sunset/flow', {
+    host: 'camera.example.test',
+    cookie: login.cookie,
+  });
+  assert.equal(missingFlow.status, 404);
+
+  const invalidQuery = await call(port, '/timelapse/sun/flow/download?fps=3', {
+    host: 'camera.example.test',
+    cookie: login.cookie,
+  });
+  assert.equal(invalidQuery.status, 404);
+});

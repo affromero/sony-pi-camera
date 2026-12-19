@@ -4,6 +4,8 @@ const frameStamp = new Intl.DateTimeFormat(undefined, {
 });
 const SPEED_FPS_OPTIONS = ['0.5', '1', '3', '5', '10'];
 const DEFAULT_FPS = '3';
+const FLOW_RATE_OPTIONS = ['0.5', '1', '1.5', '2'];
+const DEFAULT_FLOW_RATE = '1';
 
 function formatBytes(bytes) {
   if (!bytes) return '';
@@ -30,9 +32,40 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
   const headingTitle = el('h2', { id: 'timelapse-heading', textContent: 'Daily timelapse' });
   const meta = el('p', { className: 'timelapse-meta' });
   const tabs = el('div', { className: 'timelapse-tabs', role: 'group', 'aria-label': 'Timelapse stream' });
+  const rawModeButton = el('button', {
+    type: 'button',
+    className: 'timelapse-mode-btn',
+    'data-mode': 'raw',
+    'aria-pressed': 'true',
+    textContent: 'Raw',
+    title: 'Original full-resolution stills played frame by frame',
+  });
+  const flowModeButton = el('button', {
+    type: 'button',
+    className: 'timelapse-mode-btn',
+    'data-mode': 'flow',
+    'aria-pressed': 'false',
+    textContent: 'Flow',
+    title: 'Smooth video-diffusion transitions between consecutive photos',
+  });
+  const modeSwitch = el('div', {
+    className: 'timelapse-mode',
+    role: 'group',
+    'aria-label': 'Timelapse playback mode',
+  }, rawModeButton, flowModeButton);
+  modeSwitch.hidden = true;
+  const trafficButton = el('button', {
+    type: 'button',
+    className: 'timelapse-traffic-btn',
+    'aria-pressed': 'false',
+    textContent: 'No traffic',
+    title: 'Remove cars and trucks with SAM 3.1 clean plates',
+  });
+  trafficButton.hidden = true;
+  const switchers = el('div', { className: 'timelapse-switchers' }, tabs, modeSwitch, trafficButton);
   const header = el('div', { className: 'timelapse-heading' },
     el('div', { className: 'timelapse-title' }, headingTitle, meta),
-    tabs);
+    switchers);
 
   const video = el('video', { playsinline: '', preload: 'auto', loop: '' });
   const stage = el('div', { className: 'timelapse-stage' }, video);
@@ -103,6 +136,11 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
 
   let streams = [];
   let activeId = null;
+  let activeMode = 'raw';
+  let noTraffic = false;
+  let rawFps = DEFAULT_FPS;
+  let flowRate = DEFAULT_FLOW_RATE;
+  let speedOptionsMode = 'raw';
   let loadedVersion = '';
   let scrubbing = false;
   let pendingSeekFrame = null;
@@ -122,21 +160,89 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     blobCache.clear();
   }
 
+  function resolveMedia(stream) {
+    if (!stream) return null;
+    let variant = 'raw';
+    if (activeMode === 'flow') {
+      if (noTraffic && stream.flowClean) variant = 'flow-clean';
+      else if (stream.flow) variant = 'flow';
+      else if (noTraffic && stream.clean) variant = 'clean';
+      else if (stream.flowClean) variant = 'flow-clean';
+    } else if (noTraffic && stream.clean) {
+      variant = 'clean';
+    }
+
+    if (variant === 'flow' || variant === 'flow-clean') {
+      const src = variant === 'flow-clean' ? stream.flowClean : stream.flow;
+      const transitionFrames = src.transitionFrames > 0 ? src.transitionFrames : 16;
+      const photos = src.photos > 0
+        ? src.photos
+        : (src.timestamps?.length || stream.timestamps?.length || stream.frames || 0);
+      return {
+        variant,
+        isFlow: true,
+        isClean: variant === 'flow-clean',
+        frames: src.frames > 0 ? src.frames : 0,
+        fps: src.fps > 0 ? src.fps : 24,
+        width: src.width || 0,
+        height: src.height || 0,
+        duration: Number.isFinite(src.duration) ? src.duration : 0,
+        bytes: src.bytes || 0,
+        from: src.from ?? stream.from,
+        to: src.to ?? stream.to,
+        timestamps: src.timestamps?.length ? src.timestamps : (stream.timestamps ?? []),
+        fingerprint: src.fingerprint || '',
+        photos,
+        transitionFrames,
+      };
+    }
+
+    const src = variant === 'clean' ? stream.clean : stream;
+    return {
+      variant,
+      isFlow: false,
+      isClean: variant === 'clean',
+      frames: src.frames > 0 ? src.frames : 0,
+      fps: src.fps > 0 ? src.fps : 4,
+      width: src.width || stream.width || 0,
+      height: src.height || stream.height || 0,
+      duration: Number.isFinite(src.duration) ? src.duration : 0,
+      bytes: src.bytes || 0,
+      from: src.from ?? stream.from,
+      to: src.to ?? stream.to,
+      timestamps: src.timestamps?.length ? src.timestamps : (stream.timestamps ?? []),
+      fingerprint: src.fingerprint || '',
+      photos: src.frames > 0 ? src.frames : 0,
+      transitionFrames: 1,
+    };
+  }
+
   function renderMeta(stream) {
-    if (!stream) {
+    const media = resolveMedia(stream);
+    if (!stream || !media) {
       meta.textContent = '';
       return;
     }
-    const sizeText = formatBytes(stream.bytes);
-    const span = stream.from && stream.to
-      ? `${shortDate.format(stream.from * 1000)} to ${shortDate.format(stream.to * 1000)}`
+    const sizeText = formatBytes(media.bytes);
+    const span = media.from && media.to
+      ? `${shortDate.format(media.from * 1000)} to ${shortDate.format(media.to * 1000)}`
       : '';
-    const w = video.videoWidth || stream.width || 0;
-    const h = video.videoHeight || stream.height || 0;
+    const useVideoDims = video.readyState >= 1 && video.videoWidth > 0 && video.videoHeight > 0;
+    const w = (useVideoDims ? video.videoWidth : 0) || media.width || 0;
+    const h = (useVideoDims ? video.videoHeight : 0) || media.height || 0;
     const resText = w > 0 && h > 0 ? `${w} × ${h}` : '';
+    const countText = media.isFlow
+      ? `${media.photos} ${media.photos === 1 ? 'photo' : 'photos'}`
+      : `${media.frames} ${media.frames === 1 ? 'frame' : 'frames'}`;
+    const flowDurText = media.isFlow && media.duration > 0
+      ? `${media.duration.toFixed(1)}s flow`
+      : '';
+    const cleanText = media.isClean ? 'No traffic' : '';
     const pieces = [
       span,
-      `${stream.frames} ${stream.frames === 1 ? 'frame' : 'frames'}`,
+      countText,
+      flowDurText,
+      cleanText,
       sizeText,
       resText,
     ].filter(Boolean);
@@ -148,43 +254,120 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
   }
 
   function selectedFpsValue() {
-    return SPEED_FPS_OPTIONS.includes(speedSelect.value) ? speedSelect.value : DEFAULT_FPS;
+    if (speedOptionsMode === 'raw' && SPEED_FPS_OPTIONS.includes(speedSelect.value)) {
+      rawFps = speedSelect.value;
+    }
+    return SPEED_FPS_OPTIONS.includes(rawFps) ? rawFps : DEFAULT_FPS;
+  }
+
+  function selectedFlowRateValue() {
+    if (speedOptionsMode === 'flow' && FLOW_RATE_OPTIONS.includes(speedSelect.value)) {
+      flowRate = speedSelect.value;
+    }
+    return FLOW_RATE_OPTIONS.includes(flowRate) ? flowRate : DEFAULT_FLOW_RATE;
+  }
+
+  function syncSpeedOptions(isFlow) {
+    const targetMode = isFlow ? 'flow' : 'raw';
+    if (speedOptionsMode === targetMode) return;
+    speedOptionsMode = targetMode;
+    if (isFlow) {
+      speedSelect.replaceChildren(
+        ...FLOW_RATE_OPTIONS.map((rate) => el('option', { value: rate, textContent: `${rate}×` })),
+      );
+      speedSelect.value = FLOW_RATE_OPTIONS.includes(flowRate) ? flowRate : DEFAULT_FLOW_RATE;
+      speedSelect.title = 'Flow playback speed';
+    } else {
+      speedSelect.replaceChildren(
+        ...SPEED_FPS_OPTIONS.map((fps) => el('option', { value: fps, textContent: `${fps} fps` })),
+      );
+      speedSelect.value = SPEED_FPS_OPTIONS.includes(rawFps) ? rawFps : DEFAULT_FPS;
+      speedSelect.title = 'Playback speed (frames per second)';
+    }
+  }
+
+  function renderModeSwitch() {
+    const anyFlow = streams.some((item) => Boolean(item.flow || item.flowClean));
+    const anyClean = streams.some((item) => Boolean(item.clean || item.flowClean));
+    modeSwitch.hidden = !anyFlow;
+    trafficButton.hidden = !anyClean;
+    const current = activeStream();
+    const media = resolveMedia(current);
+    const isFlow = Boolean(media?.isFlow);
+    const isClean = Boolean(media?.isClean);
+    const canFlow = Boolean(current?.flow || current?.flowClean);
+    const canToggleClean = isFlow ? Boolean(current?.flowClean) : Boolean(current?.clean);
+
+    rawModeButton.setAttribute('aria-pressed', String(!isFlow));
+    flowModeButton.setAttribute('aria-pressed', String(isFlow));
+    flowModeButton.disabled = !canFlow;
+    flowModeButton.title = canFlow
+      ? 'Smooth video-diffusion transitions between consecutive photos'
+      : 'Flow video is still building for this stream';
+
+    trafficButton.setAttribute('aria-pressed', String(isClean));
+    trafficButton.disabled = !canToggleClean && !isClean;
+    trafficButton.title = canToggleClean || isClean
+      ? 'Toggle cars and trucks removed with SAM 3.1 clean plates'
+      : (isFlow
+        ? 'No-traffic Flow video is still building for this stream'
+        : 'No-traffic video is still building for this stream');
   }
 
   function clampFrame(stream, index) {
-    if (!stream || stream.frames <= 0) return 0;
+    const media = resolveMedia(stream);
+    if (!media || media.frames <= 0) return 0;
     const numeric = Number.isFinite(index) ? Math.round(index) : 0;
-    return Math.min(stream.frames - 1, Math.max(0, numeric));
+    return Math.min(media.frames - 1, Math.max(0, numeric));
   }
 
   function frameTime(stream, index) {
+    const media = resolveMedia(stream);
+    if (!media || media.frames <= 0) return 0;
     const clamped = clampFrame(stream, index);
-    const fps = stream.fps > 0 ? stream.fps : 4;
+    const fps = media.fps > 0 ? media.fps : 4;
     const duration = Number.isFinite(video.duration) && video.duration > 0
       ? video.duration
-      : stream.duration;
+      : media.duration;
     const maxTime = duration > 0 ? Math.max(0, duration - 0.01) : 0;
     return Math.min(maxTime, (clamped + 0.05) / fps);
   }
 
   function currentFrameIndex(stream) {
-    if (!stream || stream.frames <= 0) return 0;
-    const fps = stream.fps > 0 ? stream.fps : 4;
+    const media = resolveMedia(stream);
+    if (!media || media.frames <= 0) return 0;
+    const fps = media.fps > 0 ? media.fps : 4;
     const raw = Math.floor((video.currentTime || 0) * fps + 1e-4);
-    return Math.min(stream.frames - 1, Math.max(0, raw));
+    return Math.min(media.frames - 1, Math.max(0, raw));
   }
 
   function renderCounter(stream, index) {
-    const ts = stream.timestamps?.[index];
+    const media = resolveMedia(stream);
+    if (!media) return;
+    if (media.isFlow) {
+      const stride = media.transitionFrames;
+      const photos = Math.max(1, media.photos);
+      const photoIdx = Math.min(photos - 1, Math.floor(index / stride));
+      const rem = index - photoIdx * stride;
+      const ts = media.timestamps?.[photoIdx];
+      const stampText = ts ? frameStamp.format(ts * 1000) : '';
+      const countText = rem > 0 && photoIdx + 1 < photos
+        ? `Photo ${photoIdx + 1} → ${photoIdx + 2} / ${photos}`
+        : `Photo ${photoIdx + 1} / ${photos}`;
+      counter.textContent = stampText ? `${stampText} · ${countText}` : countText;
+      return;
+    }
+    const ts = media.timestamps?.[index];
     const stampText = ts ? frameStamp.format(ts * 1000) : '';
-    const countText = `${index + 1} / ${stream.frames}`;
+    const countText = `${index + 1} / ${media.frames}`;
     counter.textContent = stampText ? `${stampText} · ${countText}` : countText;
   }
 
   function updateReadout(forcedIndex = null) {
     const stream = activeStream();
-    if (!stream) return;
-    range.max = String(Math.max(0, stream.frames - 1));
+    const media = resolveMedia(stream);
+    if (!stream || !media) return;
+    range.max = String(Math.max(0, media.frames - 1));
     let index;
     if (forcedIndex !== null) {
       index = clampFrame(stream, forcedIndex);
@@ -210,11 +393,27 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
   }
 
   function updateDownloadLink(stream) {
-    if (!stream) return;
-    const fpsText = selectedFpsValue();
-    const w = video.videoWidth || stream.width || 0;
-    const h = video.videoHeight || stream.height || 0;
+    const media = resolveMedia(stream);
+    if (!stream || !media) return;
+    const useVideoDims = video.readyState >= 1 && video.videoWidth > 0 && video.videoHeight > 0;
+    const w = (useVideoDims ? video.videoWidth : 0) || media.width || 0;
+    const h = (useVideoDims ? video.videoHeight : 0) || media.height || 0;
     const resText = w > 0 && h > 0 ? ` (${w} × ${h})` : '';
+    if (media.isFlow) {
+      const pathPart = media.isClean ? 'flow-clean' : 'flow';
+      const labelPart = media.isClean ? 'no-traffic flow' : 'flow';
+      downloadLink.href = `/timelapse/${stream.id}/${pathPart}/download`;
+      downloadLink.download = `timelapse-${stream.id}-${pathPart}.mp4`;
+      downloadLink.title = `Download the ${stream.label} ${labelPart} timelapse MP4${resText}`;
+      return;
+    }
+    const fpsText = selectedFpsValue();
+    if (media.isClean) {
+      downloadLink.href = `/timelapse/${stream.id}/clean/download?fps=${encodeURIComponent(fpsText)}`;
+      downloadLink.download = `timelapse-${stream.id}-clean-${fpsText}fps.mp4`;
+      downloadLink.title = `Download the ${stream.label} no-traffic timelapse MP4 at ${fpsText} fps${resText}`;
+      return;
+    }
     downloadLink.href = `/timelapse/${stream.id}/download?fps=${encodeURIComponent(fpsText)}`;
     downloadLink.download = `timelapse-${stream.id}-${fpsText}fps.mp4`;
     downloadLink.title = `Download the currently selected ${stream.label} timelapse MP4 at ${fpsText} fps${resText}`;
@@ -222,8 +421,12 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
 
   function applySpeed() {
     const stream = activeStream();
-    const nativeFps = stream?.fps > 0 ? stream.fps : 4;
-    const rate = Number(selectedFpsValue()) / nativeFps;
+    const media = resolveMedia(stream);
+    const isFlow = Boolean(media?.isFlow);
+    syncSpeedOptions(isFlow);
+    const rate = isFlow
+      ? Number(selectedFlowRateValue())
+      : Number(selectedFpsValue()) / (media?.fps > 0 ? media.fps : 4);
     if (Number.isFinite(rate) && rate > 0) {
       video.defaultPlaybackRate = rate;
       video.playbackRate = rate;
@@ -237,7 +440,8 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
 
   function seekToFrame(index) {
     const stream = activeStream();
-    if (!stream || stream.frames <= 0) return;
+    const media = resolveMedia(stream);
+    if (!stream || !media || media.frames <= 0) return;
     const target = clampFrame(stream, index);
     clearPoster();
     if (video.readyState >= 1) {
@@ -257,13 +461,13 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     updateReadout(target);
   }
 
-  async function preloadStreamBlob(stream, version, mediaUrl) {
+  async function preloadStreamBlob(stream, mediaBytes, version, mediaUrl) {
     if (
       typeof URL === 'undefined' ||
       typeof URL.createObjectURL !== 'function' ||
       typeof AbortController === 'undefined' ||
       blobCache.has(version) ||
-      (stream.bytes && stream.bytes > MAX_BLOB_BYTES)
+      (mediaBytes && mediaBytes > MAX_BLOB_BYTES)
     ) {
       return;
     }
@@ -277,7 +481,7 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
       if (controller.signal.aborted) return;
       const blobUrl = URL.createObjectURL(blob);
       blobCache.set(version, blobUrl);
-      if (blobCache.size > 4) {
+      if (blobCache.size > 8) {
         const oldestKey = blobCache.keys().next().value;
         const oldestUrl = blobCache.get(oldestKey);
         blobCache.delete(oldestKey);
@@ -301,11 +505,13 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     }
   }
 
-  function loadStream(stream, { force = false, preservePlayback = false } = {}) {
-    if (!stream) return;
-    const version = `${stream.id}:${stream.fingerprint}:${stream.bytes}`;
+  function loadStream(stream, { force = false, preservePlayback = false, initialFrame = 0 } = {}) {
+    const media = resolveMedia(stream);
+    if (!stream || !media) return;
+    const version = `${stream.id}:${media.variant}:${media.fingerprint}:${media.bytes}`;
+    renderModeSwitch();
     renderMeta(stream);
-    updateDownloadLink(stream);
+    applySpeed();
     status.textContent = '';
 
     for (const button of tabs.querySelectorAll('button')) {
@@ -313,32 +519,78 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     }
 
     if (!force && version === loadedVersion) {
-      applySpeed();
       updateReadout();
       return;
     }
     const shouldResume = preservePlayback && !video.paused && !video.ended;
+    const targetInitial = clampFrame(stream, initialFrame);
     loadedVersion = version;
     scrubbing = false;
-    pendingSeekFrame = null;
-    seekingFrame = null;
+    pendingSeekFrame = targetInitial > 0 ? targetInitial : null;
+    seekingFrame = targetInitial > 0 ? targetInitial : null;
     queuedSeekFrame = null;
-    const cacheBust = stream.fingerprint ? `?v=${encodeURIComponent(stream.fingerprint.slice(0, 12))}` : '';
-    const mediaUrl = `/timelapse/${stream.id}${cacheBust}`;
+    const cacheBust = media.fingerprint ? `?v=${encodeURIComponent(media.fingerprint.slice(0, 12))}` : '';
+    const variantPath = media.variant === 'raw' ? '' : `/${media.variant}`;
+    const mediaUrl = `/timelapse/${stream.id}${variantPath}${cacheBust}`;
     const cachedBlobUrl = blobCache.get(version);
     video.pause();
-    if (stream.poster) video.poster = `/timelapse/${stream.id}/poster${cacheBust}`;
-    else clearPoster();
+    if (stream.poster && targetInitial === 0) {
+      const posterBust = stream.fingerprint ? `?v=${encodeURIComponent(stream.fingerprint.slice(0, 12))}` : '';
+      video.poster = `/timelapse/${stream.id}/poster${posterBust}`;
+    } else {
+      clearPoster();
+    }
     video.src = cachedBlobUrl || mediaUrl;
     video.load();
+    renderMeta(stream);
     applySpeed();
     updatePlayButton();
-    updateReadout(0);
+    updateReadout(targetInitial);
     if (shouldResume) {
       void video.play().catch(() => {});
     }
-    if (!cachedBlobUrl) void preloadStreamBlob(stream, version, mediaUrl);
+    if (!cachedBlobUrl) void preloadStreamBlob(stream, media.bytes, version, mediaUrl);
   }
+
+  function switchVariant(updateState) {
+    const stream = activeStream();
+    if (!stream) return;
+    const prevMedia = resolveMedia(stream);
+    if (!prevMedia) return;
+    const base = queuedSeekFrame !== null
+      ? queuedSeekFrame
+      : pendingSeekFrame !== null
+        ? pendingSeekFrame
+        : (seekingFrame !== null && video.seeking ? seekingFrame : currentFrameIndex(stream));
+    const currentPhoto = prevMedia.isFlow
+      ? Math.round(base / prevMedia.transitionFrames)
+      : base;
+    updateState();
+    const nextMedia = resolveMedia(stream);
+    if (!nextMedia || nextMedia.variant === prevMedia.variant) {
+      renderModeSwitch();
+      return;
+    }
+    const targetFrame = nextMedia.isFlow
+      ? currentPhoto * nextMedia.transitionFrames
+      : currentPhoto;
+    loadStream(stream, { force: true, preservePlayback: true, initialFrame: targetFrame });
+  }
+
+  rawModeButton.onclick = () => switchVariant(() => { activeMode = 'raw'; });
+  flowModeButton.onclick = () => {
+    const stream = activeStream();
+    if (!stream || (!stream.flow && !stream.flowClean)) return;
+    switchVariant(() => { activeMode = 'flow'; });
+  };
+  trafficButton.onclick = () => {
+    const stream = activeStream();
+    const current = resolveMedia(stream);
+    if (!stream || !current) return;
+    const nextNoTraffic = !current.isClean;
+    if (nextNoTraffic && (current.isFlow ? !stream.flowClean : !stream.clean)) return;
+    switchVariant(() => { noTraffic = nextNoTraffic; });
+  };
 
   function renderTabs() {
     tabs.hidden = streams.length <= 1;
@@ -367,7 +619,8 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
 
   function stepFrame(delta) {
     const stream = activeStream();
-    if (!stream || stream.frames <= 1) return;
+    const media = resolveMedia(stream);
+    if (!stream || !media || media.frames <= 1) return;
     video.pause();
     scrubbing = false;
     const base = queuedSeekFrame !== null
@@ -375,7 +628,17 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
       : pendingSeekFrame !== null
         ? pendingSeekFrame
         : (seekingFrame !== null && video.seeking ? seekingFrame : currentFrameIndex(stream));
-    seekToFrame(base + delta);
+    if (media.isFlow) {
+      const stride = media.transitionFrames;
+      const photoIdx = Math.floor(base / stride);
+      const onKeyframe = base % stride === 0;
+      const targetPhoto = delta > 0
+        ? photoIdx + delta
+        : photoIdx + (onKeyframe ? delta : delta + 1);
+      seekToFrame(targetPhoto * stride);
+    } else {
+      seekToFrame(base + delta);
+    }
     updatePlayButton();
   }
 
@@ -497,9 +760,11 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     }
     section.hidden = false;
     renderTabs();
+    renderModeSwitch();
     const current = activeStream();
     if (current) {
-      const nextVersion = `${current.id}:${current.fingerprint}:${current.bytes}`;
+      const media = resolveMedia(current);
+      const nextVersion = `${current.id}:${media.variant}:${media.fingerprint}:${media.bytes}`;
       if (!loadedVersion || (nextVersion !== loadedVersion && video.paused)) {
         loadStream(current);
       } else {
@@ -518,11 +783,15 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     clearBlobCache();
     streams = [];
     activeId = null;
+    activeMode = 'raw';
+    noTraffic = false;
     loadedVersion = '';
     scrubbing = false;
     pendingSeekFrame = null;
     seekingFrame = null;
     queuedSeekFrame = null;
+    modeSwitch.hidden = true;
+    trafficButton.hidden = true;
     video.pause();
     video.removeAttribute('src');
     clearPoster();

@@ -316,7 +316,33 @@ python3 camera/timelapse.py \
   --output /path/to/timelapse
 ```
 
-`camera/timelapse.py` pre-generates EXIF-oriented 480px thumbnails and 2048px display previews, prunes removed files, and atomically overwrites `sunrise.mp4`, `sunset.mp4`, and `all.mp4` along with `manifest.json` so disk usage stays bounded. Point `camera/sidedoor/web/server.mjs` at `CAMERA_UPSTREAM`, `CAMERA_TOKEN_FILE`, `PHOTO_ARCHIVE_DIR`, `PHOTO_CACHE_DIR`, and `TIMELAPSE_DIR` to serve cached thumbnails, fast display previews, untouched original downloads, and the daily timelapse player below the gallery.
+`camera/timelapse.py` pre-generates EXIF-oriented 480px thumbnails and 2048px display previews, prunes removed files, and atomically overwrites `sunrise.mp4`, `sunset.mp4`, `sun.mp4`, and `all.mp4` along with `manifest.json` so disk usage stays bounded. Point `camera/sidedoor/web/server.mjs` at `CAMERA_UPSTREAM`, `CAMERA_TOKEN_FILE`, `PHOTO_ARCHIVE_DIR`, `PHOTO_CACHE_DIR`, and `TIMELAPSE_DIR` to serve cached thumbnails, fast display previews, untouched original downloads, and the daily timelapse player below the gallery.
+
+To enable the **No traffic** and **Flow** toggles on an Apple Silicon companion host (such as a Mac mini with 24 GB+ unified memory), run the offline vehicle-removal and Photo2Panning LTX-2.3 transition builders in a separate non-blocking job so fast photo syncs never stall:
+
+```sh
+python3 -m camera.clean.sync \
+  --photos /path/to/photos \
+  --cache /path/to/cache \
+  --output /path/to/timelapse
+
+python3 -m camera.morph.sync \
+  --photos /path/to/photos \
+  --cache /path/to/cache \
+  --output /path/to/timelapse \
+  --source-kind raw \
+  --pic2panning /path/to/Photo2Panning/.venv/bin/pic2panning
+
+python3 -m camera.morph.sync \
+  --photos /path/to/photos \
+  --cache /path/to/cache \
+  --output /path/to/timelapse \
+  --source-kind clean \
+  --model-label ltx-2.3+sam3.1 \
+  --pic2panning /path/to/Photo2Panning/.venv/bin/pic2panning
+```
+
+`camera.clean.sync` runs tiled SAM 3.1 (`unsloth/sam3.1`) vehicle segmentation, reconstructs masked road regions from locally aligned temporal neighbor frames at native resolution, caches masks and clean stills, and writes `<stream>-clean.mp4` plus `clean-manifest.json`. `camera.morph.sync` caches each consecutive photo pair under `<cache>/flow-pairs/` so every new scheduled capture only generates one new transition per stream and writes `<stream>-flow.mp4` / `<stream>-flow-clean.mp4` alongside `flow-manifest.json` / `flow-clean-manifest.json`.
 
 ## Optional camera uploads over Wi-Fi
 

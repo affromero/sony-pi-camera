@@ -121,8 +121,11 @@ ignore = [
     "FURB", "INP", "N", "PERF", "PLC", "PLR", "PLW", "PT", "PTH", "RET",
     "RUF", "S", "SIM", "SLF", "T", "TRY",
 ]
+"camera/morph/sync.py" = ["S603"]
 "tests/test_capture_hook*.py" = ["INP001", "PLR2004", "S101"]
 "tests/test_depth_sync.py" = ["INP001", "PLR2004"]
+"tests/test_morph_sync.py" = ["INP001", "PLR2004", "S603"]
+"tests/clean/test_clean_sync.py" = ["PLR2004"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
