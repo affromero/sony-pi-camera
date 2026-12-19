@@ -42,7 +42,15 @@ main .timelapse {
   font-variant-numeric: tabular-nums;
 }
 
-.timelapse-tabs {
+.timelapse-switchers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+}
+
+.timelapse-tabs,
+.timelapse-mode {
   display: inline-flex;
   flex-wrap: wrap;
   gap: .25rem;
@@ -51,7 +59,13 @@ main .timelapse {
   background: var(--surface-subtle, #ececf0);
 }
 
-.timelapse-tab {
+.timelapse-tabs[hidden],
+.timelapse-mode[hidden] {
+  display: none;
+}
+
+.timelapse-tab,
+.timelapse-mode-btn {
   display: inline-flex;
   align-items: center;
   gap: .4rem;
@@ -67,15 +81,58 @@ main .timelapse {
   cursor: pointer;
 }
 
-.timelapse-tab:hover {
+.timelapse-tab:hover,
+.timelapse-mode-btn:hover:not(:disabled) {
   background: var(--surface-hover, #e1e1e8);
   color: var(--ink, #1d1d1f);
 }
 
-.timelapse-tab[aria-pressed="true"] {
+.timelapse-tab[aria-pressed="true"],
+.timelapse-mode-btn[aria-pressed="true"] {
   background: var(--paper, #fff);
   color: var(--ink, #1d1d1f);
   box-shadow: 0 1px 2px #1d1d1f1a;
+}
+
+.timelapse-mode-btn[data-mode="flow"][aria-pressed="true"] {
+  background: var(--accent, #0062cc);
+  color: var(--accent-ink, #fff);
+}
+
+.timelapse-mode-btn:disabled,
+.timelapse-traffic-btn:disabled {
+  opacity: .42;
+  cursor: not-allowed;
+}
+
+.timelapse-traffic-btn {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  padding: .35rem .8rem;
+  border: 1px solid var(--line, #dcdce1);
+  border-radius: .75rem;
+  background: var(--surface-subtle, #ececf0);
+  color: var(--quiet, #5e5e66);
+  font: inherit;
+  font-size: .85rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.timelapse-traffic-btn[hidden] {
+  display: none;
+}
+
+.timelapse-traffic-btn:hover:not(:disabled) {
+  background: var(--surface-hover, #e1e1e8);
+  color: var(--ink, #1d1d1f);
+}
+
+.timelapse-traffic-btn[aria-pressed="true"] {
+  background: var(--ink, #1d1d1f);
+  border-color: var(--ink, #1d1d1f);
+  color: var(--paper, #fff);
 }
 
 .timelapse-dot {

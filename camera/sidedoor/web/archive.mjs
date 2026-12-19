@@ -369,6 +369,48 @@ export function createArchive({
     }
   }
 
+  async function loadVariantStreams(manifestFile, mp4Suffix, { isFlow = false } = {}) {
+    const byId = new Map();
+    if (!timelapseDir) return byId;
+    let data;
+    try {
+      data = JSON.parse(await readFile(join(timelapseDir, manifestFile), 'utf8'));
+    } catch {
+      return byId;
+    }
+    if (!data || typeof data !== 'object' || !Array.isArray(data.streams)) {
+      return byId;
+    }
+    for (const item of data.streams) {
+      if (!item || !TIMELAPSE_IDS.has(item.id)) continue;
+      const variantPath = await resolveSafeFile(timelapseDir, `${item.id}${mp4Suffix}.mp4`);
+      if (!variantPath) continue;
+      const base = {
+        frames: Number.isInteger(item.frames) ? item.frames : 0,
+        fps: Number.isFinite(item.fps) && item.fps > 0 ? item.fps : (isFlow ? 24 : 4),
+        width: Number.isInteger(item.width) && item.width > 0 ? item.width : null,
+        height: Number.isInteger(item.height) && item.height > 0 ? item.height : null,
+        duration: Number.isFinite(item.duration) ? item.duration : 0,
+        bytes: Number.isInteger(item.bytes) ? item.bytes : 0,
+        from: Number.isInteger(item.from) ? item.from : null,
+        to: Number.isInteger(item.to) ? item.to : null,
+        timestamps: Array.isArray(item.timestamps)
+          ? item.timestamps.filter((value) => Number.isInteger(value))
+          : [],
+        fingerprint: typeof item.fingerprint === 'string' ? item.fingerprint : '',
+        model: typeof item.model === 'string' ? item.model : '',
+      };
+      if (isFlow) {
+        base.photos = Number.isInteger(item.photos) && item.photos > 0 ? item.photos : 0;
+        base.transitionFrames = Number.isInteger(item.transitionFrames) && item.transitionFrames > 0
+          ? item.transitionFrames
+          : 16;
+      }
+      byId.set(item.id, base);
+    }
+    return byId;
+  }
+
   async function timelapseManifest() {
     if (!timelapseDir) return { updatedAt: null, streams: [] };
     let data;
@@ -380,12 +422,20 @@ export function createArchive({
     if (!data || typeof data !== 'object' || !Array.isArray(data.streams)) {
       return { updatedAt: null, streams: [] };
     }
+    const [cleanById, flowById, flowCleanById] = await Promise.all([
+      loadVariantStreams('clean-manifest.json', '-clean'),
+      loadVariantStreams('flow-manifest.json', '-flow', { isFlow: true }),
+      loadVariantStreams('flow-clean-manifest.json', '-flow-clean', { isFlow: true }),
+    ]);
     const streams = [];
     for (const item of data.streams) {
       if (!item || !TIMELAPSE_IDS.has(item.id)) continue;
       const videoPath = await resolveSafeFile(timelapseDir, `${item.id}.mp4`);
       if (!videoPath) continue;
       const posterPath = await resolveSafeFile(timelapseDir, `${item.id}.jpg`);
+      const clean = cleanById.get(item.id) ?? null;
+      const flow = flowById.get(item.id) ?? null;
+      const flowClean = flowCleanById.get(item.id) ?? null;
       streams.push({
         id: item.id,
         label: typeof item.label === 'string' ? item.label : item.id,
@@ -402,6 +452,9 @@ export function createArchive({
           : [],
         fingerprint: typeof item.fingerprint === 'string' ? item.fingerprint : '',
         poster: Boolean(posterPath),
+        ...(clean ? { clean } : {}),
+        ...(flow ? { flow } : {}),
+        ...(flowClean ? { flowClean } : {}),
       });
     }
     return {
@@ -438,19 +491,31 @@ export function createArchive({
     }
   }
 
-  async function streamTimelapse(id, request, response, { attachment = false, fps = null } = {}) {
+  async function streamTimelapse(id, request, response, { attachment = false, fps = null, variant = 'raw' } = {}) {
     if (!TIMELAPSE_IDS.has(id) || !timelapseDir) return 404;
-    const videoPath = await resolveSafeFile(timelapseDir, `${id}.mp4`);
+    const suffixMap = {
+      raw: '',
+      clean: '-clean',
+      flow: '-flow',
+      'flow-clean': '-flow-clean',
+    };
+    if (!Object.hasOwn(suffixMap, variant)) return 400;
+    const isFlow = variant === 'flow' || variant === 'flow-clean';
+    const variantSuffix = suffixMap[variant];
+    const videoPath = await resolveSafeFile(timelapseDir, `${id}${variantSuffix}.mp4`);
     if (!videoPath) return 404;
     const fpsKey = fps === null || fps === undefined || fps === '' ? null : String(fps);
+    if (isFlow && fpsKey !== null) return 400;
     let sourcePath = videoPath;
     let tempExport = null;
-    if (attachment && fpsKey !== null) {
+    if (!isFlow && attachment && fpsKey !== null) {
       const targetFps = EXPORT_FPS.get(fpsKey);
       if (!targetFps) return 400;
       const manifest = await timelapseManifest();
       const entry = manifest.streams.find((item) => item.id === id);
-      const nativeFps = entry?.fps > 0 ? entry.fps : 4;
+      const nativeFps = variant === 'clean'
+        ? (entry?.clean?.fps > 0 ? entry.clean.fps : 4)
+        : (entry?.fps > 0 ? entry.fps : 4);
       if (Math.abs(targetFps - nativeFps) > 1e-6) {
         try {
           tempExport = await retimeTimelapse(videoPath, targetFps);
@@ -484,8 +549,11 @@ export function createArchive({
       response.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
       response.setHeader('Content-Length', String(length));
       if (attachment) {
-        const suffix = fpsKey ? `-${fpsKey}fps` : '';
-        response.setHeader('Content-Disposition', `attachment; filename="timelapse-${id}${suffix}.mp4"`);
+        const fpsSuffix = !isFlow && fpsKey ? `-${fpsKey}fps` : '';
+        response.setHeader(
+          'Content-Disposition',
+          `attachment; filename="timelapse-${id}${variantSuffix}${fpsSuffix}.mp4"`,
+        );
       }
       if (isPartial) {
         response.setHeader('Content-Range', `bytes ${start}-${end}/${size}`);

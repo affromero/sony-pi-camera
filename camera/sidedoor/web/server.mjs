@@ -344,11 +344,11 @@ export async function createViewer({
     const accessAction = path.startsWith('/access/') ? path.slice(8) : null;
     const photoRoute = request.method === 'GET' && /^\/(thumbnail|depth|photo|download)\/([^/?]+)$/.exec(path);
     const timelapseMedia = (request.method === 'GET' || request.method === 'HEAD') &&
-      /^\/timelapse\/(sunrise|sunset|sun|all)(?:\?v=[0-9a-f]{1,16})?$/.exec(path);
+      /^\/timelapse\/(sunrise|sunset|sun|all)(?:\/(clean|flow|flow-clean))?(?:\?v=[0-9a-f]{1,16})?$/.exec(path);
     const timelapsePoster = request.method === 'GET' &&
       /^\/timelapse\/(sunrise|sunset|sun|all)\/poster(?:\?v=[0-9a-f]{1,16})?$/.exec(path);
     const timelapseDownload = request.method === 'GET' &&
-      /^\/timelapse\/(sunrise|sunset|sun|all)\/download(?:\?fps=(0\.5|1|3|5|10))?$/.exec(path);
+      /^\/timelapse\/(sunrise|sunset|sun|all)(?:\/(flow|flow-clean)\/download|(?:\/(clean))?\/download(?:\?fps=(0\.5|1|3|5|10))?)$/.exec(path);
     if (guest && !(request.method === 'GET' && (
       ['/', '/viewer.css', '/viewer.js', '/timelapse.css', '/timelapse.js', '/photo-filter.js', '/request.js',
         '/session', '/photos', '/stream', '/timelapse'].includes(path) ||
@@ -498,7 +498,9 @@ export async function createViewer({
     if (timelapseMedia) {
       await authenticate(request, false);
       const status = camera.streamTimelapse
-        ? await camera.streamTimelapse(timelapseMedia[1], request, response)
+        ? await camera.streamTimelapse(timelapseMedia[1], request, response, {
+          variant: timelapseMedia[2] ?? 'raw',
+        })
         : 404;
       if (status === 404 && !response.headersSent) send(response, 404, { error: 'Timelapse unavailable.' });
       return;
@@ -513,10 +515,14 @@ export async function createViewer({
     }
     if (timelapseDownload) {
       await authenticate(request, false);
+      const flowVariant = timelapseDownload[2];
+      const cleanVariant = timelapseDownload[3];
+      const variant = flowVariant ?? cleanVariant ?? 'raw';
       const status = camera.streamTimelapse
         ? await camera.streamTimelapse(timelapseDownload[1], request, response, {
           attachment: true,
-          fps: timelapseDownload[2] ?? null,
+          variant,
+          fps: flowVariant ? null : (timelapseDownload[4] ?? null),
         })
         : 404;
       if (status !== 200 && status !== 206 && !response.headersSent) {

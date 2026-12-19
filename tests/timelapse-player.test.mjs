@@ -366,3 +366,196 @@ test('timelapse displays stream resolution and coalesces rapid seeks while seeki
   video.dispatch('seeked');
   assert.ok(Math.abs(video.currentTime - (14.05 / 4)) < 1e-6);
 });
+
+test('Raw/Flow and No traffic toggles hide when unavailable and switch all four variants cleanly', async (t) => {
+  const { section: plainSection, player: plainPlayer } = setupEnvironment(t, SAMPLE_MANIFEST);
+  await plainPlayer.refresh();
+  assert.equal(plainSection.querySelector('.timelapse-mode').hidden, true);
+  assert.equal(plainSection.querySelector('.timelapse-traffic-btn').hidden, true);
+
+  const fullManifest = {
+    updatedAt: 1797688285,
+    streams: [
+      {
+        ...SAMPLE_MANIFEST.streams[0],
+        width: 6000,
+        height: 4000,
+        clean: {
+          frames: 16,
+          fps: 4,
+          width: 6000,
+          height: 4000,
+          duration: 4.0,
+          bytes: 5_100_000,
+          from: 1796045284,
+          to: 1797342094,
+          timestamps: SAMPLE_MANIFEST.streams[0].timestamps,
+          fingerprint: 'clean111122223333',
+          model: 'sam3.1',
+        },
+        flow: {
+          photos: 16,
+          frames: 241,
+          transitionFrames: 16,
+          fps: 24,
+          width: 1536,
+          height: 1024,
+          duration: 10.042,
+          bytes: 3_100_000,
+          from: 1796045284,
+          to: 1797342094,
+          timestamps: SAMPLE_MANIFEST.streams[0].timestamps,
+          fingerprint: '1111222233334444',
+          model: 'ltx-2.3',
+        },
+        flowClean: {
+          photos: 16,
+          frames: 241,
+          transitionFrames: 16,
+          fps: 24,
+          width: 1536,
+          height: 1024,
+          duration: 10.042,
+          bytes: 3_050_000,
+          from: 1796045284,
+          to: 1797342094,
+          timestamps: SAMPLE_MANIFEST.streams[0].timestamps,
+          fingerprint: '5555666677778888',
+          model: 'ltx-2.3+sam3.1',
+        },
+      },
+      {
+        ...SAMPLE_MANIFEST.streams[1],
+        width: 6000,
+        height: 4000,
+      },
+    ],
+  };
+
+  const { section, player } = setupEnvironment(t, fullManifest);
+  await player.refresh();
+
+  const modeSwitch = section.querySelector('.timelapse-mode');
+  const [rawBtn, flowBtn] = section.querySelectorAll('.timelapse-mode-btn');
+  const trafficBtn = section.querySelector('.timelapse-traffic-btn');
+  const [sunriseTab, sunsetTab] = section.querySelectorAll('.timelapse-tab');
+  const video = section.querySelector('video');
+  const range = section.querySelector('input');
+  const counter = section.querySelector('.timelapse-counter');
+  const meta = section.querySelector('.timelapse-meta');
+  const select = section.querySelector('select');
+  const download = section.querySelector('a');
+  const nextButton = section.querySelectorAll('button').find((btn) => btn.getAttribute('aria-label') === 'Next frame');
+  const prevButton = section.querySelectorAll('button').find((btn) => btn.getAttribute('aria-label') === 'Previous frame');
+
+  // Sunset has newest timestamp and no clean/flow yet: controls visible, Flow & No traffic disabled.
+  assert.equal(modeSwitch.hidden, false);
+  assert.equal(trafficBtn.hidden, false);
+  assert.equal(sunsetTab.getAttribute('aria-pressed'), 'true');
+  assert.equal(rawBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(flowBtn.disabled, true);
+  assert.equal(trafficBtn.disabled, true);
+
+  // Switch to sunrise (all 4 variants available), seek to photo index 3, toggle No traffic in Raw.
+  sunriseTab.onclick();
+  assert.equal(flowBtn.disabled, false);
+  assert.equal(trafficBtn.disabled, false);
+  video.readyState = 4;
+  video.duration = 4.0;
+  video.videoWidth = 6000;
+  video.videoHeight = 4000;
+  video.dispatch('loadedmetadata');
+  range.value = '3';
+  range.dispatch('input');
+  range.dispatch('change');
+  assert.match(counter.textContent, /4 \/ 16$/);
+
+  trafficBtn.onclick();
+  assert.equal(trafficBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(video.src, '/timelapse/sunrise/clean?v=clean1111222');
+  assert.equal(range.value, '3');
+  assert.match(meta.textContent, /No traffic/);
+  assert.equal(download.href, '/timelapse/sunrise/clean/download?fps=3');
+  assert.equal(download.download, 'timelapse-sunrise-clean-3fps.mp4');
+
+  // Toggle Flow while No traffic is active -> loads flow-clean and preserves photo 4 (frame 48).
+  await video.play();
+  const playsBeforeFlow = video.playCalls;
+  flowBtn.onclick();
+  assert.equal(flowBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(trafficBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(video.src, '/timelapse/sunrise/flow-clean?v=555566667777');
+  assert.equal(video.playCalls, playsBeforeFlow + 1);
+  assert.equal(range.max, '240');
+  assert.equal(range.value, '48');
+  assert.match(counter.textContent, /Photo 4 \/ 16$/);
+  assert.match(meta.textContent, /16 photos/);
+  assert.match(meta.textContent, /10\.0s flow/);
+  assert.match(meta.textContent, /No traffic/);
+  assert.match(meta.textContent, /1536 × 1024/);
+  assert.deepEqual(
+    select.querySelectorAll('option').map((opt) => [opt.value, opt.textContent]),
+    [['0.5', '0.5×'], ['1', '1×'], ['1.5', '1.5×'], ['2', '2×']],
+  );
+  assert.equal(select.value, '1');
+  assert.equal(video.playbackRate, 1);
+  assert.equal(download.href, '/timelapse/sunrise/flow-clean/download');
+  assert.equal(download.download, 'timelapse-sunrise-flow-clean.mp4');
+
+  // Toggle No traffic OFF while in Flow -> loads standard flow MP4 at same position.
+  trafficBtn.onclick();
+  assert.equal(trafficBtn.getAttribute('aria-pressed'), 'false');
+  assert.equal(flowBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(video.src, '/timelapse/sunrise/flow?v=111122223333');
+  assert.equal(download.href, '/timelapse/sunrise/flow/download');
+  assert.equal(download.download, 'timelapse-sunrise-flow.mp4');
+
+  // Speed multiplier changes playbackRate directly in Flow mode.
+  select.value = '2';
+  select.dispatch('change');
+  assert.equal(video.playbackRate, 2);
+
+  // Mid-transition scrub displays transition range; Prev/Next step between photo keyframes.
+  video.readyState = 4;
+  video.duration = 10.042;
+  video.dispatch('loadedmetadata');
+  assert.ok(Math.abs(video.currentTime - (48.05 / 24)) < 1e-6);
+
+  range.value = '55';
+  range.dispatch('input');
+  range.dispatch('change');
+  assert.match(counter.textContent, /Photo 4 → 5 \/ 16$/);
+
+  prevButton.onclick();
+  assert.equal(range.value, '48');
+  assert.match(counter.textContent, /Photo 4 \/ 16$/);
+
+  nextButton.onclick();
+  assert.equal(range.value, '64');
+  assert.match(counter.textContent, /Photo 5 \/ 16$/);
+
+  // Switching to sunset (no flow/clean) falls back to Raw cleanly.
+  sunsetTab.onclick();
+  assert.equal(rawBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(flowBtn.disabled, true);
+  assert.equal(trafficBtn.disabled, true);
+  assert.equal(video.src, '/timelapse/sunset?v=bbbbbbbbbbbb');
+  assert.equal(download.href, '/timelapse/sunset/download?fps=3');
+
+  // Switching back to sunrise restores Flow mode since user kept Flow selected.
+  sunriseTab.onclick();
+  assert.equal(flowBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(video.src, '/timelapse/sunrise/flow?v=111122223333');
+
+  // Toggling back to Raw maps frame position back to photo index and restores fps selector.
+  range.value = '32';
+  range.dispatch('input');
+  range.dispatch('change');
+  rawBtn.onclick();
+  assert.equal(rawBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(video.src, '/timelapse/sunrise?v=aaaaaaaaaaaa');
+  assert.equal(range.value, '2');
+  assert.match(counter.textContent, /3 \/ 16$/);
+  assert.equal(select.value, '3');
+  assert.equal(download.href, '/timelapse/sunrise/download?fps=3');
+});
