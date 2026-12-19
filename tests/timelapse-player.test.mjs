@@ -503,9 +503,15 @@ test('Raw/Flow and No traffic toggles hide when unavailable and switch all four 
   assert.match(meta.textContent, /1536 × 1024/);
   assert.deepEqual(
     select.querySelectorAll('option').map((opt) => [opt.value, opt.textContent]),
-    [['0.5', '0.5×'], ['1', '1×'], ['1.5', '1.5×'], ['2', '2×']],
+    [['6', '6 fps'], ['12', '12 fps'], ['24', '24 fps'], ['36', '36 fps'], ['48', '48 fps']],
   );
-  assert.equal(select.value, '1');
+  assert.equal(select.value, '24');
+  assert.equal(video.playbackRate, 1);
+  select.value = '12';
+  select.onchange();
+  assert.equal(video.playbackRate, 0.5);
+  select.value = '24';
+  select.onchange();
   assert.equal(video.playbackRate, 1);
   assert.equal(download.href, '/timelapse/sunrise/flow-clean/download');
   assert.equal(download.download, 'timelapse-sunrise-flow-clean.mp4');
@@ -520,8 +526,8 @@ test('Raw/Flow and No traffic toggles hide when unavailable and switch all four 
   assert.equal(download.href, '/timelapse/sunrise/flow/download');
   assert.equal(download.download, 'timelapse-sunrise-flow.mp4');
 
-  // Speed multiplier changes playbackRate directly in Flow mode.
-  select.value = '2';
+  // Selecting 48 fps plays 24 fps Flow video at 2x playbackRate.
+  select.value = '48';
   select.dispatch('change');
   assert.equal(video.playbackRate, 2);
 
