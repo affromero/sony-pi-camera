@@ -141,6 +141,8 @@ class FakeElement {
 function setupEnvironment(t, manifest) {
   const previousDocument = globalThis.document;
   const previousFetch = globalThis.fetch;
+  const previousCreateObjectURL = globalThis.URL.createObjectURL;
+  globalThis.URL.createObjectURL = undefined;
   globalThis.document = {
     createElement: (tag) => new FakeElement(tag),
   };
@@ -152,6 +154,7 @@ function setupEnvironment(t, manifest) {
   t.after(() => {
     globalThis.document = previousDocument;
     globalThis.fetch = previousFetch;
+    globalThis.URL.createObjectURL = previousCreateObjectURL;
   });
   const section = new FakeElement('section');
   const player = mountTimelapse(section);
@@ -567,10 +570,13 @@ test('Raw/Flow and No traffic toggles hide when unavailable and switch all four 
   assert.equal(download.href, '/timelapse/sunrise/download?fps=3');
 });
 
-test('timelapse shows loading and buffering status without competing blob downloads during playback', async (t) => {
+test('timelapse streams video download with live percentage and becomes ready to play at 100%', async (t) => {
   const fetchUrls = [];
+  const createdUrls = [];
   const previousDocument = globalThis.document;
   const previousFetch = globalThis.fetch;
+  const previousCreateObjectURL = globalThis.URL.createObjectURL;
+  const previousRevokeObjectURL = globalThis.URL.revokeObjectURL;
   const manifest = {
     updatedAt: 1797688285,
     streams: [
@@ -593,58 +599,114 @@ test('timelapse shows loading and buffering status without competing blob downlo
       },
     ],
   };
+
+  let releaseCleanSecondHalf;
+  globalThis.URL.createObjectURL = (blob) => {
+    const url = `blob:test/${createdUrls.length + 1}?bytes=${blob.size}`;
+    createdUrls.push(url);
+    return url;
+  };
+  globalThis.URL.revokeObjectURL = () => {};
   globalThis.document = { createElement: (tag) => new FakeElement(tag) };
   globalThis.fetch = async (url) => {
     fetchUrls.push(url);
-    return { ok: true, status: 200, json: async () => manifest };
+    if (url === '/timelapse') {
+      return { ok: true, status: 200, json: async () => manifest };
+    }
+    if (url.includes('/clean')) {
+      let step = 0;
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: (k) => (k === 'content-length' ? '1000' : 'video/mp4') },
+        body: {
+          getReader: () => ({
+            async read() {
+              step += 1;
+              if (step === 1) return { done: false, value: new Uint8Array(500) };
+              if (step === 2) {
+                await new Promise((resolve) => { releaseCleanSecondHalf = resolve; });
+                return { done: false, value: new Uint8Array(500) };
+              }
+              return { done: true, value: undefined };
+            },
+            async cancel() {},
+          }),
+        },
+      };
+    }
+    let rawDone = false;
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: (k) => (k === 'content-length' ? '400' : 'video/mp4') },
+      body: {
+        getReader: () => ({
+          async read() {
+            if (rawDone) return { done: true, value: undefined };
+            rawDone = true;
+            return { done: false, value: new Uint8Array(400) };
+          },
+          async cancel() {},
+        }),
+      },
+    };
   };
   t.after(() => {
     globalThis.document = previousDocument;
     globalThis.fetch = previousFetch;
+    globalThis.URL.createObjectURL = previousCreateObjectURL;
+    globalThis.URL.revokeObjectURL = previousRevokeObjectURL;
   });
 
   const section = new FakeElement('section');
   const player = mountTimelapse(section);
   await player.refresh();
+  await new Promise((resolve) => setTimeout(resolve, 10));
 
   const video = section.querySelector('video');
   const loading = section.querySelector('.timelapse-loading');
   const loadingText = section.querySelector('.timelapse-loading-text');
-  const [, trafficOffBtn] = section.querySelectorAll('.timelapse-traffic-btn');
+  const progress = section.querySelector('.timelapse-progress');
+  const playButton = section.querySelector('.timelapse-play');
+  const [trafficOnBtn, trafficOffBtn] = section.querySelectorAll('.timelapse-traffic-btn');
 
-  // Initial load shows loading pill and does NOT fire a competing duplicate video fetch before loadeddata.
-  assert.equal(loading.hidden, false);
-  assert.match(loadingText.textContent, /Loading Sunrise \(80\.0 MB\)/);
-  assert.deepEqual(fetchUrls, ['/timelapse']);
-
-  // Switching to No traffic clears raw poster and explains what is loading.
-  trafficOffBtn.onclick();
-  assert.equal(video.hasAttribute('poster'), false);
-  assert.equal(loading.hidden, false);
-  assert.match(loadingText.textContent, /Loading No traffic \(91\.0 MB\)/);
-  assert.deepEqual(fetchUrls, ['/timelapse']);
-
-  // Once frame 1 decodes while paused, loading clears and background preload can start.
-  video.readyState = 2;
+  // Initial raw stream downloaded into a blob URL and became ready on loadeddata.
+  assert.equal(video.src, 'blob:test/1?bytes=400');
+  video.readyState = 4;
   video.dispatch('loadeddata');
   assert.equal(loading.hidden, true);
-  assert.equal(fetchUrls.at(-1), '/timelapse/sunrise/clean?v=clean1111222');
 
-  // Clicking Play before readyState >= 3 shows Buffering… until playing fires.
-  await video.play();
+  // Switching to No traffic keeps the current video on screen while streaming with live % progress.
+  trafficOffBtn.onclick();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(video.src, 'blob:test/1?bytes=400');
   assert.equal(loading.hidden, false);
-  assert.equal(loadingText.textContent, 'Buffering…');
+  assert.equal(progress.hidden, false);
+  assert.equal(progress.getAttribute('aria-valuenow'), '50');
+  assert.match(loadingText.textContent, /Loading No traffic · 50%/);
 
+  // Clicking Play while downloading queues autoplay instead of aborting or stalling.
+  playButton.onclick();
+  assert.match(loadingText.textContent, /will play when ready/);
+
+  // Finishing the download assigns the full in-memory blob URL and auto-starts playback on loadeddata.
+  releaseCleanSecondHalf();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(video.src, 'blob:test/2?bytes=1000');
+  assert.equal(progress.getAttribute('aria-valuenow'), '100');
+  const playsBeforeReady = video.playCalls;
   video.readyState = 4;
-  video.dispatch('playing');
+  video.dispatch('loadeddata');
   assert.equal(loading.hidden, true);
+  assert.equal(video.playCalls, playsBeforeReady + 1);
 
-  // Mid-playback stall shows Buffering… and clears on pause.
-  video.dispatch('waiting');
-  assert.equal(loading.hidden, false);
-  assert.equal(loadingText.textContent, 'Buffering…');
-  video.pause();
+  // Switching back to Traffic uses the cached blob URL immediately with zero extra fetch.
+  const fetchesBeforeBack = fetchUrls.length;
+  trafficOnBtn.onclick();
+  assert.equal(video.src, 'blob:test/1?bytes=400');
   assert.equal(loading.hidden, true);
+  assert.equal(fetchUrls.length, fetchesBeforeBack);
 });
 
 test('timelapse Lottie switches toggle variants and animate play, loop, and reduced motion', async (t) => {

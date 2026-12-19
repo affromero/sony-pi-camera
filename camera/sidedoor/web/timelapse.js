@@ -101,11 +101,21 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
   video.muted = true;
   const loadingSpinner = el('span', { className: 'timelapse-spinner', 'aria-hidden': 'true' });
   const loadingText = el('span', { className: 'timelapse-loading-text' });
+  const loadingRow = el('div', { className: 'timelapse-loading-row' }, loadingSpinner, loadingText);
+  const loadingBarFill = el('span', { className: 'timelapse-progress-fill' });
+  const loadingProgress = el('div', {
+    className: 'timelapse-progress',
+    role: 'progressbar',
+    'aria-valuemin': '0',
+    'aria-valuemax': '100',
+    'aria-valuenow': '0',
+  }, loadingBarFill);
+  loadingProgress.hidden = true;
   const loadingOverlay = el('div', {
     className: 'timelapse-loading',
     role: 'status',
     'aria-live': 'polite',
-  }, loadingSpinner, loadingText);
+  }, loadingRow, loadingProgress);
   loadingOverlay.hidden = true;
   const stage = el('div', { className: 'timelapse-stage' }, video, loadingOverlay);
 
@@ -190,9 +200,10 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
   let queuedSeekFrame = null;
   let requestSeq = 0;
   let blobAbort = null;
-  let pendingPreload = null;
+  let downloadingVersion = '';
+  let pendingAutoPlay = false;
   const blobCache = new Map();
-  const MAX_BLOB_BYTES = 128_000_000;
+  const MAX_BLOB_BYTES = 256_000_000;
 
   const modeLottie = mountLottieToggle(modeLottieEl, { src: '/lottie/toggle-switch-indigo.json', initialOn: false });
   const trafficLottie = mountLottieToggle(trafficLottieEl, { src: '/lottie/toggle-switch-emerald.json', initialOn: false });
@@ -201,34 +212,58 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
   const spinnerLottie = mountLottieLoop(loadingSpinner, { src: '/lottie/loading-spinner.json' });
   let hasRenderedSwitches = false;
 
-  function setLoading(message = '') {
+  function setLoading(message = '', percent = null) {
     loadingText.textContent = message;
     loadingOverlay.hidden = !message;
     spinnerLottie.setPlaying(Boolean(message));
+    if (message && typeof percent === 'number' && Number.isFinite(percent)) {
+      const clamped = Math.min(100, Math.max(0, Math.round(percent)));
+      loadingProgress.hidden = false;
+      loadingProgress.setAttribute('aria-valuenow', String(clamped));
+      if (loadingBarFill.style) loadingBarFill.style.width = `${clamped}%`;
+    } else {
+      loadingProgress.hidden = true;
+      loadingProgress.setAttribute('aria-valuenow', '0');
+      if (loadingBarFill.style) loadingBarFill.style.width = '0%';
+    }
   }
 
-  function loadingLabel(stream) {
+  function variantName(stream) {
     const media = resolveMedia(stream);
-    if (!stream || !media) return 'Loading timelapse…';
+    if (!stream || !media) return 'timelapse';
     const labelMap = {
       'flow-clean': 'Flow (No traffic)',
       flow: 'Flow',
       clean: 'No traffic',
       raw: stream.label || 'timelapse',
     };
-    const name = labelMap[media.variant] ?? 'timelapse';
-    const sizeText = formatBytes(media.bytes);
-    return sizeText ? `Loading ${name} (${sizeText})…` : `Loading ${name}…`;
+    return labelMap[media.variant] ?? 'timelapse';
   }
 
-  function abortPreload() {
+  function loadingLabel(stream, { loaded = null, total = null, percent = null, suffix = '' } = {}) {
+    const media = resolveMedia(stream);
+    const name = variantName(stream);
+    const totalBytes = total || media?.bytes || 0;
+    const pctPart = typeof percent === 'number' ? ` · ${Math.min(100, Math.max(0, Math.round(percent)))}%` : '';
+    let sizePart = '';
+    if (typeof loaded === 'number' && totalBytes > 0) {
+      sizePart = ` (${formatBytes(loaded) || '0 MB'} / ${formatBytes(totalBytes)})`;
+    } else if (totalBytes > 0) {
+      sizePart = ` (${formatBytes(totalBytes)})`;
+    }
+    const tail = suffix ? ` · ${suffix}` : '';
+    return `Loading ${name}${pctPart}${sizePart}${tail}`;
+  }
+
+  function abortDownload() {
     blobAbort?.abort();
     blobAbort = null;
+    downloadingVersion = '';
   }
 
   function clearBlobCache() {
-    abortPreload();
-    pendingPreload = null;
+    abortDownload();
+    pendingAutoPlay = false;
     if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
       for (const url of blobCache.values()) URL.revokeObjectURL(url);
     }
@@ -529,7 +564,7 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     if (!stream || !media || media.frames <= 0) return;
     const target = clampFrame(stream, index);
     clearPoster();
-    if (video.readyState >= 1) {
+    if (!downloadingVersion && video.readyState >= 1) {
       pendingSeekFrame = null;
       if (video.seeking) {
         queuedSeekFrame = target;
@@ -546,24 +581,81 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     updateReadout(target);
   }
 
-  async function preloadStreamBlob(mediaBytes, version, mediaUrl) {
-    if (
-      typeof URL === 'undefined' ||
-      typeof URL.createObjectURL !== 'function' ||
-      typeof AbortController === 'undefined' ||
-      blobCache.has(version) ||
-      blobAbort !== null ||
-      (mediaBytes && mediaBytes > MAX_BLOB_BYTES)
-    ) {
-      return;
-    }
+  function canStreamBlob(mediaBytes) {
+    return (
+      typeof URL !== 'undefined' &&
+      typeof URL.createObjectURL === 'function' &&
+      typeof AbortController !== 'undefined' &&
+      typeof Blob !== 'undefined' &&
+      (!mediaBytes || mediaBytes <= MAX_BLOB_BYTES)
+    );
+  }
+
+  async function downloadStreamWithProgress(stream, media, version, mediaUrl) {
     const controller = new AbortController();
     blobAbort = controller;
+    downloadingVersion = version;
+    let lastPercent = -1;
+    let lastReportAt = 0;
+
+    setLoading(loadingLabel(stream, {
+      loaded: 0,
+      total: media.bytes,
+      percent: 0,
+      suffix: pendingAutoPlay ? 'will play when ready' : '',
+    }), 0);
+
     try {
       const response = await fetch(mediaUrl, { signal: controller.signal });
-      if (controller.signal.aborted || !response.ok || typeof response.blob !== 'function') return;
-      const blob = await response.blob();
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || version !== loadedVersion) return;
+      if (response.status === 401) {
+        onUnauthorized?.();
+        setLoading('');
+        return;
+      }
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+
+      const headerTotal = Number(response.headers?.get?.('content-length')) || 0;
+      const total = headerTotal > 0 ? headerTotal : (media.bytes || 0);
+      let blob = null;
+
+      if (response.body && typeof response.body.getReader === 'function') {
+        const reader = response.body.getReader();
+        const chunks = [];
+        let loaded = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (controller.signal.aborted || version !== loadedVersion) {
+            void reader.cancel().catch(() => {});
+            return;
+          }
+          if (done) break;
+          if (value && value.byteLength) {
+            chunks.push(value);
+            loaded += value.byteLength;
+            const pct = total > 0 ? Math.min(99, Math.round((loaded / total) * 100)) : null;
+            const now = Date.now();
+            if (pct !== lastPercent || now - lastReportAt >= 80) {
+              lastPercent = pct;
+              lastReportAt = now;
+              setLoading(loadingLabel(stream, {
+                loaded,
+                total,
+                percent: pct,
+                suffix: pendingAutoPlay ? 'will play when ready' : '',
+              }), pct);
+            }
+          }
+        }
+        const mimeType = response.headers?.get?.('content-type') || 'video/mp4';
+        blob = new Blob(chunks, { type: mimeType });
+      } else if (typeof response.blob === 'function') {
+        blob = await response.blob();
+      } else {
+        throw new Error('Streaming body unavailable');
+      }
+
+      if (controller.signal.aborted || version !== loadedVersion) return;
       const blobUrl = URL.createObjectURL(blob);
       blobCache.set(version, blobUrl);
       if (blobCache.size > 8) {
@@ -572,20 +664,29 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
         blobCache.delete(oldestKey);
         if (oldestUrl) URL.revokeObjectURL(oldestUrl);
       }
-      // Keep the blob cached silently for future stream/variant switches without
-      // hot-swapping video.src out from under the active player.
-    } catch {
-      // Keep streaming directly over HTTP range requests if background preload fails.
-    } finally {
-      if (blobAbort === controller) blobAbort = null;
-    }
-  }
 
-  function maybePreloadIdle() {
-    if (!pendingPreload || !video.paused || video.readyState < 2) return;
-    if (pendingPreload.version !== loadedVersion || blobCache.has(loadedVersion)) return;
-    const { bytes, version, mediaUrl } = pendingPreload;
-    void preloadStreamBlob(bytes, version, mediaUrl);
+      if (blobAbort === controller) blobAbort = null;
+      downloadingVersion = '';
+      setLoading(`Preparing ${variantName(stream)} · 100%`, 100);
+      video.src = blobUrl;
+      video.load();
+      renderMeta(stream);
+      applySpeed();
+      updatePlayButton();
+    } catch {
+      if (controller.signal.aborted || version !== loadedVersion) return;
+      if (blobAbort === controller) blobAbort = null;
+      downloadingVersion = '';
+      // Fallback to direct video streaming if fetch streaming fails.
+      setLoading(loadingLabel(stream));
+      video.src = mediaUrl;
+      video.load();
+    } finally {
+      if (blobAbort === controller) {
+        blobAbort = null;
+        if (downloadingVersion === version) downloadingVersion = '';
+      }
+    }
   }
 
   function loadStream(stream, { force = false, preservePlayback = false, initialFrame = 0 } = {}) {
@@ -612,27 +713,52 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     pendingSeekFrame = targetInitial > 0 ? targetInitial : null;
     seekingFrame = targetInitial > 0 ? targetInitial : null;
     queuedSeekFrame = null;
-    abortPreload();
+    abortDownload();
+    pendingAutoPlay = shouldResume;
     const cacheBust = media.fingerprint ? `?v=${encodeURIComponent(media.fingerprint.slice(0, 12))}` : '';
     const variantPath = media.variant === 'raw' ? '' : `/${media.variant}`;
     const mediaUrl = `/timelapse/${stream.id}${variantPath}${cacheBust}`;
     const cachedBlobUrl = blobCache.get(version);
-    pendingPreload = cachedBlobUrl ? null : { stream, bytes: media.bytes, version, mediaUrl };
+    const hasExistingVideo = Boolean(video.getAttribute('src'));
     video.pause();
-    if (!media.isClean && stream.poster && targetInitial === 0) {
+    if (!hasExistingVideo && !media.isClean && stream.poster && targetInitial === 0) {
       const posterBust = stream.fingerprint ? `?v=${encodeURIComponent(stream.fingerprint.slice(0, 12))}` : '';
       video.poster = `/timelapse/${stream.id}/poster${posterBust}`;
-    } else {
+    } else if (!hasExistingVideo) {
       clearPoster();
     }
-    setLoading(cachedBlobUrl ? '' : loadingLabel(stream));
-    video.src = cachedBlobUrl || mediaUrl;
+
+    if (cachedBlobUrl) {
+      clearPoster();
+      setLoading('');
+      video.src = cachedBlobUrl;
+      video.load();
+      renderMeta(stream);
+      applySpeed();
+      updatePlayButton();
+      updateReadout(targetInitial);
+      return;
+    }
+
+    if (canStreamBlob(media.bytes)) {
+      renderMeta(stream);
+      applySpeed();
+      updatePlayButton();
+      updateReadout(targetInitial);
+      void downloadStreamWithProgress(stream, media, version, mediaUrl);
+      return;
+    }
+
+    clearPoster();
+    setLoading(loadingLabel(stream));
+    video.src = mediaUrl;
     video.load();
     renderMeta(stream);
     applySpeed();
     updatePlayButton();
     updateReadout(targetInitial);
     if (shouldResume) {
+      pendingAutoPlay = false;
       void video.play().catch(() => {});
     }
   }
@@ -738,15 +864,25 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
   }
 
   function togglePlay() {
-    if (!activeStream()) return;
+    const stream = activeStream();
+    if (!stream) return;
+    if (downloadingVersion && downloadingVersion === loadedVersion) {
+      pendingAutoPlay = !pendingAutoPlay;
+      const pct = Number(loadingProgress.getAttribute('aria-valuenow')) || 0;
+      setLoading(loadingLabel(stream, {
+        percent: pct,
+        suffix: pendingAutoPlay ? 'will play when ready' : '',
+      }), loadingProgress.hidden ? null : pct);
+      return;
+    }
     if (video.paused) {
-      abortPreload();
       applySpeed();
       void video.play().catch(() => {
         setLoading('');
         status.textContent = 'Could not start playback. Try again.';
       });
     } else {
+      pendingAutoPlay = false;
       video.pause();
     }
   }
@@ -787,38 +923,38 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     }
     updateReadout();
   });
-  video.addEventListener('loadeddata', () => {
+  function finishReadyLoad() {
     clearPoster();
-    if (video.paused || video.readyState >= 3) setLoading('');
+    if (!downloadingVersion) setLoading('');
     renderMeta(activeStream());
     updateReadout();
-    maybePreloadIdle();
-  });
-  video.addEventListener('canplay', () => {
-    setLoading('');
-    maybePreloadIdle();
-  });
+    if (!downloadingVersion && pendingAutoPlay && video.paused) {
+      pendingAutoPlay = false;
+      applySpeed();
+      void video.play().catch(() => {});
+    }
+  }
+
+  video.addEventListener('loadeddata', finishReadyLoad);
+  video.addEventListener('canplay', finishReadyLoad);
   video.addEventListener('playing', () => {
-    setLoading('');
+    if (!downloadingVersion) setLoading('');
   });
   video.addEventListener('waiting', () => {
-    abortPreload();
-    if (!video.paused) setLoading('Buffering…');
+    if (!video.paused && !downloadingVersion) setLoading('Buffering…');
   });
   video.addEventListener('play', () => {
-    abortPreload();
     clearPoster();
     applySpeed();
     updatePlayButton();
-    if (video.readyState < 3) setLoading('Buffering…');
+    if (video.readyState < 3 && !downloadingVersion) setLoading('Buffering…');
   });
   video.addEventListener('pause', () => {
-    setLoading('');
+    if (!downloadingVersion) setLoading('');
     updatePlayButton();
-    maybePreloadIdle();
   });
   video.addEventListener('ended', () => {
-    setLoading('');
+    if (!downloadingVersion) setLoading('');
     updatePlayButton();
   });
   video.addEventListener('timeupdate', () => updateReadout());
