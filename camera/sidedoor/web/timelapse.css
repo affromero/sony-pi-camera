@@ -183,6 +183,41 @@ main .timelapse {
   cursor: pointer;
 }
 
+.timelapse-loading {
+  position: absolute;
+  inset: auto auto .85rem .85rem;
+  display: inline-flex;
+  align-items: center;
+  gap: .5rem;
+  padding: .45rem .8rem;
+  border-radius: 999px;
+  background: #141418cc;
+  color: #f4f4f6;
+  font-size: .82rem;
+  font-weight: 600;
+  backdrop-filter: blur(8px);
+  pointer-events: none;
+}
+
+.timelapse-loading[hidden] {
+  display: none;
+}
+
+.timelapse-spinner {
+  width: .85rem;
+  height: .85rem;
+  border: 2px solid #ffffff44;
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: timelapse-spin .8s linear infinite;
+}
+
+@keyframes timelapse-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .timelapse-controls {
   display: grid;
   gap: .75rem;

@@ -559,3 +559,83 @@ test('Raw/Flow and No traffic toggles hide when unavailable and switch all four 
   assert.equal(select.value, '3');
   assert.equal(download.href, '/timelapse/sunrise/download?fps=3');
 });
+
+test('timelapse shows loading and buffering status without competing blob downloads during playback', async (t) => {
+  const fetchUrls = [];
+  const previousDocument = globalThis.document;
+  const previousFetch = globalThis.fetch;
+  const manifest = {
+    updatedAt: 1797688285,
+    streams: [
+      {
+        ...SAMPLE_MANIFEST.streams[0],
+        bytes: 80_000_000,
+        clean: {
+          frames: 16,
+          fps: 4,
+          width: 6000,
+          height: 4000,
+          duration: 4.0,
+          bytes: 91_000_000,
+          from: 1796045284,
+          to: 1797342094,
+          timestamps: SAMPLE_MANIFEST.streams[0].timestamps,
+          fingerprint: 'clean111122223333',
+          model: 'sam3.1',
+        },
+      },
+    ],
+  };
+  globalThis.document = { createElement: (tag) => new FakeElement(tag) };
+  globalThis.fetch = async (url) => {
+    fetchUrls.push(url);
+    return { ok: true, status: 200, json: async () => manifest };
+  };
+  t.after(() => {
+    globalThis.document = previousDocument;
+    globalThis.fetch = previousFetch;
+  });
+
+  const section = new FakeElement('section');
+  const player = mountTimelapse(section);
+  await player.refresh();
+
+  const video = section.querySelector('video');
+  const loading = section.querySelector('.timelapse-loading');
+  const loadingText = section.querySelector('.timelapse-loading-text');
+  const trafficBtn = section.querySelector('.timelapse-traffic-btn');
+
+  // Initial load shows loading pill and does NOT fire a competing duplicate video fetch before loadeddata.
+  assert.equal(loading.hidden, false);
+  assert.match(loadingText.textContent, /Loading Sunrise \(80\.0 MB\)/);
+  assert.deepEqual(fetchUrls, ['/timelapse']);
+
+  // Switching to No traffic clears raw poster and explains what is loading.
+  trafficBtn.onclick();
+  assert.equal(video.hasAttribute('poster'), false);
+  assert.equal(loading.hidden, false);
+  assert.match(loadingText.textContent, /Loading No traffic \(91\.0 MB\)/);
+  assert.deepEqual(fetchUrls, ['/timelapse']);
+
+  // Once frame 1 decodes while paused, loading clears and background preload can start.
+  video.readyState = 2;
+  video.dispatch('loadeddata');
+  assert.equal(loading.hidden, true);
+  assert.equal(fetchUrls.at(-1), '/timelapse/sunrise/clean?v=clean1111222');
+
+  // Clicking Play before readyState >= 3 shows Buffering… until playing fires.
+  await video.play();
+  assert.equal(loading.hidden, false);
+  assert.equal(loadingText.textContent, 'Buffering…');
+
+  video.readyState = 4;
+  video.dispatch('playing');
+  assert.equal(loading.hidden, true);
+
+  // Mid-playback stall shows Buffering… and clears on pause.
+  video.dispatch('waiting');
+  assert.equal(loading.hidden, false);
+  assert.equal(loadingText.textContent, 'Buffering…');
+  video.pause();
+  assert.equal(loading.hidden, true);
+});
