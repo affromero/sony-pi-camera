@@ -14,10 +14,14 @@ from pathlib import Path
 from typing import Protocol
 
 from PIL import Image, ImageFilter
-from pydantic import ConfigDict, Field
+from pydantic import ConfigDict, Field, model_validator
 from pydantic.dataclasses import dataclass
 
 from camera.timelapse import IMAGE_SUFFIXES, cache_key, scan_photos
+
+VALID_DEPTH_SOURCE_KINDS: frozenset[str] = frozenset({"raw", "clean"})
+CLEAN_PHOTOS_DIRNAME = "clean"
+CLEAN_DEPTH_DIRNAME = "clean-depth"
 
 DEPTH_MAX_DIM = 0
 DEPTH_QUALITY = 90
@@ -46,9 +50,17 @@ class DepthSyncConfig:
 
     photos_dir: Path
     cache_dir: Path
+    source_kind: str = "raw"
     model_id: str = DEFAULT_MODEL_ID
     max_dim: int = Field(default=DEPTH_MAX_DIM, ge=0, le=12000)
     force: bool = False
+
+    @model_validator(mode="after")
+    def _validate_source_kind(self) -> DepthSyncConfig:
+        if self.source_kind not in VALID_DEPTH_SOURCE_KINDS:
+            msg = f"Unsupported depth source_kind: {self.source_kind}"
+            raise ValueError(msg)
+        return self
 
 
 @dataclass(frozen=True, config=ConfigDict(extra="forbid"))
@@ -317,7 +329,11 @@ def sync_depth_cache(
         and failed files.
     """
     records = scan_photos(config.photos_dir)
-    depth_dir = config.cache_dir / "depth"
+    is_clean = config.source_kind == "clean"
+    clean_dir = config.cache_dir / CLEAN_PHOTOS_DIRNAME
+    depth_dir = config.cache_dir / (
+        CLEAN_DEPTH_DIRNAME if is_clean else "depth"
+    )
     depth_dir.mkdir(parents=True, exist_ok=True)
     spec_path = depth_dir / ".spec"
     dim_label = "native" if config.max_dim == 0 else str(config.max_dim)
@@ -336,12 +352,15 @@ def sync_depth_cache(
         if record.path.suffix.lower() not in IMAGE_SUFFIXES:
             continue
         key = cache_key(record.rel_posix)
+        source_path = clean_dir / key if is_clean else record.path
+        if is_clean and not source_path.is_file():
+            continue
         expected.add(key)
         target = depth_dir / key
-        if not force and _is_cached_fresh(record.path, target):
+        if not force and _is_cached_fresh(source_path, target):
             skipped += 1
         else:
-            pending.append((record.path, target, record.rel_posix))
+            pending.append((source_path, target, record.rel_posix))
 
     generated = 0
     failed = 0
@@ -379,6 +398,12 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--cache", type=Path, required=True, help="Gallery cache directory."
     )
     parser.add_argument(
+        "--source-kind",
+        choices=("raw", "clean"),
+        default="raw",
+        help="Compute depth maps from raw archived photos or clean plates.",
+    )
+    parser.add_argument(
         "--model",
         default=DEFAULT_MODEL_ID,
         help="Hugging Face Apple Depth Pro 2 model ID.",
@@ -395,6 +420,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         DepthSyncConfig(
             photos_dir=args.photos,
             cache_dir=args.cache,
+            source_kind=args.source_kind,
             model_id=args.model,
             max_dim=args.max_dim,
             force=args.force,

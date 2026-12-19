@@ -538,3 +538,81 @@ test('timelapse manifest and routes serve clean, flow, and flow-clean MP4s with 
   });
   assert.equal(invalidQuery.status, 404);
 });
+
+test('photo routes expose hasClean and serve clean SD, HD, and depth variants without raw fallback', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'sony-camera-clean-photo-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const stateDir = join(root, 'state');
+  const photosDir = join(root, 'photos');
+  const cacheDir = join(root, 'cache');
+  await mkdir(stateDir, { recursive: true });
+  await mkdir(photosDir, { recursive: true });
+  await mkdir(join(cacheDir, 'clean'), { recursive: true });
+  await mkdir(join(cacheDir, 'clean-display'), { recursive: true });
+  await mkdir(join(cacheDir, 'clean-depth'), { recursive: true });
+  await mkdir(join(cacheDir, 'depth'), { recursive: true });
+  await initializeAdmin(stateDir, 'valid-admin-password');
+
+  const photoA = '20261219-214440-b528930f-sun.jpg';
+  const photoB = '20261219-220000-11223344-manual.jpg';
+  await writeFile(join(photosDir, photoA), 'raw-photo-a');
+  await writeFile(join(photosDir, photoB), 'raw-photo-b');
+  await writeFile(join(cacheDir, 'clean', cacheKey(photoA)), 'clean-hd-photo-a');
+  await writeFile(join(cacheDir, 'clean-display', cacheKey(photoA)), 'clean-sd-photo-a');
+  await writeFile(join(cacheDir, 'depth', cacheKey(photoA)), 'raw-depth-a');
+  await writeFile(join(cacheDir, 'clean-depth', cacheKey(photoA)), 'clean-depth-a');
+
+  const archive = createArchive({ photosDir, cacheDir });
+  const camera = createCamera({ port: 9, cameraToken: 'token', archive });
+  const origin = 'https://camera.example.test';
+  const shared = await createViewer({ origin, directory: stateDir, camera, mode: 'shared' });
+  t.after(() => shared.close());
+  const port = await listen(shared);
+
+  const login = await call(port, '/access/login', {
+    method: 'POST',
+    host: 'camera.example.test',
+    site: origin,
+    body: { password: 'valid-admin-password' },
+  });
+  assert.equal(login.status, 200);
+
+  const listRes = await call(port, '/photos', { host: 'camera.example.test', cookie: login.cookie });
+  assert.equal(listRes.status, 200);
+  const byName = new Map(listRes.data.map((item) => [item.name, item]));
+  assert.equal(byName.get(photoA)?.hasClean, true);
+  assert.equal(byName.get(photoB)?.hasClean, false);
+
+  // Guest/viewer clean routes
+  const sdClean = await call(port, `/photo/${encodeURIComponent(photoA)}?clean=1`, { host: 'camera.example.test', cookie: login.cookie });
+  assert.equal(sdClean.status, 200);
+  assert.equal(sdClean.data.toString(), 'clean-sd-photo-a');
+
+  const hdClean = await call(port, `/download/${encodeURIComponent(photoA)}?clean=1`, { host: 'camera.example.test', cookie: login.cookie });
+  assert.equal(hdClean.status, 200);
+  assert.equal(hdClean.data.toString(), 'clean-hd-photo-a');
+  assert.match(hdClean.headers['content-disposition'], /no-traffic\.jpg/);
+
+  const depthClean = await call(port, `/depth/${encodeURIComponent(photoA)}?clean=1`, { host: 'camera.example.test', cookie: login.cookie });
+  assert.equal(depthClean.status, 200);
+  assert.equal(depthClean.data.toString(), 'clean-depth-a');
+
+  // Admin /api/* clean routes
+  const apiSdClean = await call(port, `/api/photos/${encodeURIComponent(photoA)}?display=1&clean=1`, { host: 'camera.example.test', cookie: login.cookie });
+  assert.equal(apiSdClean.status, 200);
+  assert.equal(apiSdClean.data.toString(), 'clean-sd-photo-a');
+
+  const apiHdClean = await call(port, `/api/photos/${encodeURIComponent(photoA)}?clean=1`, { host: 'camera.example.test', cookie: login.cookie });
+  assert.equal(apiHdClean.status, 200);
+  assert.equal(apiHdClean.data.toString(), 'clean-hd-photo-a');
+
+  const apiDepthClean = await call(port, `/api/depth/${encodeURIComponent(photoA)}?clean=1`, { host: 'camera.example.test', cookie: login.cookie });
+  assert.equal(apiDepthClean.status, 200);
+  assert.equal(apiDepthClean.data.toString(), 'clean-depth-a');
+
+  // Missing clean photo/depth returns 404 (never silently falls back to raw traffic photo).
+  const missingClean = await call(port, `/photo/${encodeURIComponent(photoB)}?clean=1`, { host: 'camera.example.test', cookie: login.cookie });
+  assert.equal(missingClean.status, 404);
+  const missingCleanDepth = await call(port, `/api/depth/${encodeURIComponent(photoB)}?clean=1`, { host: 'camera.example.test', cookie: login.cookie });
+  assert.equal(missingCleanDepth.status, 404);
+});

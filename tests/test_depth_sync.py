@@ -94,3 +94,53 @@ class DepthSyncTest(unittest.TestCase):
             self.assertEqual(report2.skipped, 2)
             self.assertEqual(report2.pruned, 0)
             self.assertEqual(calls, [])
+
+    def test_sync_depth_cache_clean_source_reads_clean_plates(self) -> None:
+        """Clean depth sync reads cached clean plates into clean-depth."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            photos = root / "photos"
+            cache = root / "cache"
+            clean_dir = cache / "clean"
+            photos.mkdir()
+            clean_dir.mkdir(parents=True)
+
+            raw_a = photos / "20261219-070000-aaaaaaaa-sunrise.jpg"
+            raw_b = photos / "20261219-170000-bbbbbbbb-sunset.jpg"
+            Image.new("RGB", (64, 48), (100, 120, 140)).save(raw_a, "JPEG")
+            Image.new("RGB", (64, 48), (120, 100, 90)).save(raw_b, "JPEG")
+
+            clean_a = clean_dir / cache_key(raw_a.name)
+            Image.new("RGB", (64, 48), (110, 130, 150)).save(clean_a, "JPEG")
+
+            orphan = cache / "clean-depth" / "orphan.jpg"
+            orphan.parent.mkdir(parents=True)
+            orphan.write_bytes(b"stale")
+
+            seen: list[Path] = []
+
+            def fake_factory(_model_id: str) -> DepthEstimatorFn:
+                def estimate(source: Path) -> list[list[float]]:
+                    seen.append(source)
+                    return [[2.0, 5.0], [10.0, 20.0]]
+
+                return estimate
+
+            cfg = DepthSyncConfig(
+                photos_dir=photos,
+                cache_dir=cache,
+                source_kind="clean",
+            )
+            report = sync_depth_cache(cfg, estimator_factory=fake_factory)
+            self.assertEqual(report.generated, 1)
+            self.assertEqual(report.skipped, 0)
+            self.assertEqual(report.pruned, 1)
+            self.assertEqual(report.failed, 0)
+            self.assertEqual(seen, [clean_a])
+            self.assertTrue(
+                (cache / "clean-depth" / cache_key(raw_a.name)).is_file()
+            )
+            self.assertFalse(
+                (cache / "clean-depth" / cache_key(raw_b.name)).exists()
+            )
+            self.assertFalse(orphan.exists())
