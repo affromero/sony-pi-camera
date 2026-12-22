@@ -42,6 +42,9 @@ MANIFEST_VERSION = 3
 DEFAULT_FALLBACK_WIDTH = 1920
 DEFAULT_FALLBACK_HEIGHT = 1280
 FULL_RES_FRAME_QUALITY = 95
+# x264 holds several full-size frames per thread, and defaults to more threads
+# than the machine has cores.
+ENCODER_THREADS = 4
 ROTATED_EXIF_ORIENTATIONS = {5, 6, 7, 8}
 
 
@@ -298,6 +301,8 @@ def encode_video(
             vf,
             "-c:v",
             "libx264",
+            "-threads",
+            str(ENCODER_THREADS),
             "-pix_fmt",
             "yuv420p",
             "-crf",

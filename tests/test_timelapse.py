@@ -143,6 +143,7 @@ class TimelapseTest(unittest.TestCase):
                 self.assertEqual(
                     cmd[cmd.index("-video_track_timescale") + 1], "60000"
                 )
+                self.assertEqual(cmd[cmd.index("-threads") + 1], "4")
                 self.assertIn("-frames:v", cmd)
                 stem = Path(cmd[-1]).stem.split("-")[1]
                 self.assertEqual(
