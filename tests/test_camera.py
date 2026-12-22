@@ -634,6 +634,7 @@ class CameraTest(unittest.TestCase):
         self.addCleanup(cert.unlink)
         self.addCleanup(key.unlink)
         client = ssl.create_default_context(cafile=str(cert))
+        client.minimum_version = ssl.TLSVersion.TLSv1_2
         with (
             socket.create_server(("127.0.0.1", 0)) as local,
             socket.create_server(("::1", 0), family=socket.AF_INET6) as lan,
