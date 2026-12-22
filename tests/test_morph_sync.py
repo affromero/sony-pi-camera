@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import resource
 import shutil
 import subprocess
 import tempfile
@@ -20,6 +21,7 @@ from camera.morph.sync import (
     PAIR_CACHE_DIRNAME,
     MorphSyncConfig,
     main,
+    stitch_morph_clips,
     sync_morph_timelapses,
 )
 from camera.timelapse import scan_photos
@@ -59,6 +61,67 @@ def _make_solid_mp4(output: Path, cfg: MorphSyncConfig, color: str) -> None:
         str(output),
     ]
     subprocess.run(cmd, check=True)
+
+
+def _make_ramp_mp4(output: Path, first_level: int, frames: int) -> None:
+    """Create a clip whose gray level rises by 8 on every frame."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        msg = "ffmpeg is required for morph sync tests"
+        raise unittest.SkipTest(msg)
+    cmd = [
+        ffmpeg,
+        "-y",
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        f"nullsrc=s=64x64:r=24,geq=lum='{first_level}+8*N':cb=128:cr=128",
+        "-frames:v",
+        str(frames),
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-an",
+        str(output),
+    ]
+    subprocess.run(cmd, check=True)
+
+
+def _gray_levels(path: Path) -> list[int]:
+    """Return the gray level of every decoded frame, as a multiple of 8."""
+    result = subprocess.run(
+        [
+            shutil.which("ffmpeg") or "ffmpeg",
+            "-v",
+            "error",
+            "-i",
+            str(path),
+            "-vf",
+            "extractplanes=y,scale=1:1:flags=area",
+            "-f",
+            "rawvideo",
+            "-",
+        ],
+        capture_output=True,
+        check=True,
+    )
+    return [round(level / 8) * 8 for level in result.stdout]
+
+
+def _stitch_config(root: Path) -> MorphSyncConfig:
+    """Return settings for stitching small nine-frame clips in ``root``."""
+    return MorphSyncConfig(
+        photos_dir=root / "photos",
+        cache_dir=root / "cache",
+        output_dir=root / "timelapse",
+        width=64,
+        height=64,
+        transition_frames=9,
+        fps=24,
+    )
 
 
 def _probe_video(path: Path) -> tuple[int, int, int]:
@@ -235,6 +298,72 @@ class MorphSyncTest(unittest.TestCase):
             self.assertEqual(
                 _probe_video(output / "sun-flow.mp4"), (128, 128, 25)
             )
+
+    def test_stitch_plays_clips_in_order_without_repeated_boundaries(
+        self,
+    ) -> None:
+        """Every frame plays once, in order, whatever the clip's filename."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            clips = [root / "z's first clip.mp4", root / "a second clip.mp4"]
+            _make_ramp_mp4(clips[0], 24, 9)
+            _make_ramp_mp4(clips[1], 88, 9)
+            target = root / "timelapse" / "sun-flow.mp4"
+
+            stitch_morph_clips(clips, target, _stitch_config(root))
+
+            # The second clip starts on the first clip's last frame, 88.
+            self.assertEqual(_gray_levels(target), list(range(24, 160, 8)))
+            self.assertEqual(list(target.parent.iterdir()), [target])
+
+    def test_stitch_keeps_the_previous_video_when_a_clip_is_unusable(
+        self,
+    ) -> None:
+        """A missing or uneven clip would shift every later cut."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            full, short, long = (
+                root / name for name in ("full.mp4", "short.mp4", "long.mp4")
+            )
+            _make_ramp_mp4(full, 88, 9)
+            _make_ramp_mp4(short, 24, 8)
+            _make_ramp_mp4(long, 24, 10)
+            target = root / "timelapse" / "sun-flow.mp4"
+            target.parent.mkdir()
+            target.write_bytes(b"previous video")
+
+            for clip, reason in (
+                (short, "9 frames"),
+                (long, "9 frames"),
+                (root / "missing.mp4", "missing.mp4"),
+            ):
+                with (
+                    self.subTest(clip=clip.name),
+                    self.assertRaisesRegex(RuntimeError, reason),
+                ):
+                    stitch_morph_clips(
+                        [full, clip, full], target, _stitch_config(root)
+                    )
+
+                self.assertEqual(target.read_bytes(), b"previous video")
+                self.assertEqual(list(target.parent.iterdir()), [target])
+
+    def test_stitch_joins_more_clips_than_can_be_open_at_once(self) -> None:
+        """A timelapse can outgrow the limit on open files."""
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            clip = root / "clip.mp4"
+            _make_ramp_mp4(clip, 24, 9)
+            target = root / "timelapse" / "sun-flow.mp4"
+
+            resource.setrlimit(resource.RLIMIT_NOFILE, (64, hard))
+            try:
+                stitch_morph_clips([clip] * 80, target, _stitch_config(root))
+            finally:
+                resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+            self.assertEqual(_probe_video(target), (64, 64, 1 + 80 * 8))
 
     def test_clean_source_kind_reads_cached_clean_photos(self) -> None:
         """source_kind='clean' renders flow-clean videos from clean cache."""
