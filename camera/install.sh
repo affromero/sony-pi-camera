@@ -85,7 +85,7 @@ fi
 if [ -L "/etc/systemd/system/multi-user.target.wants/sony-pi-camera@$SUDO_USER.service" ]; then
   systemctl disable "sony-pi-camera@$SUDO_USER.service"
 fi
-install -d -m 755 /opt/pi-camera
+install -d -m 755 /opt/pi-camera /opt/pi-camera/gallery
 install -m 755 "$backend_binary" /opt/pi-camera/sony-pi-preview
 install -m 644 "$project_dir/camera.py" "$project_dir/camera.html" \
   "$project_dir/rust_preview.py" \
@@ -95,6 +95,9 @@ install -m 644 "$project_dir/camera.py" "$project_dir/camera.html" \
   "$project_dir/sun-picker.js" \
   "$project_dir/publish-lan-name.sh" \
   "$project_dir/transfer.py" "$project_dir/scheduled_capture.py" /opt/pi-camera/
+install -m 644 "$project_dir/gallery/__init__.py" \
+  "$project_dir/gallery/names.py" \
+  "$project_dir/gallery/images.py" /opt/pi-camera/gallery/
 install -d -m 755 /opt/pi-camera/sidedoor/web \
   /opt/pi-camera/sidedoor/web/lottie \
   /opt/pi-camera/sidedoor/web/vendor

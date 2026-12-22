@@ -23,6 +23,7 @@ from unittest import mock
 from PIL import Image
 
 from camera import camera
+from camera.gallery.sync import sync_gallery
 
 SERVER = Path(__file__).resolve().parents[1] / "camera/camera.py"
 SCHEDULE = SERVER.with_name("scheduled_capture.py")
@@ -374,6 +375,25 @@ class CameraTest(unittest.TestCase):
         self.addCleanup(service.kill)
         return service
 
+    def magnify(self):
+        """Show the green part of a sideways photo at 5.9x."""
+        (self.home / "viewport").write_text(
+            f"Current: 59\nCurrent: {(480 << 16) | 107}\n"
+        )
+        (self.home / "quality").write_text("Extra Fine")
+        original = Image.new("RGB", (320, 200), "red")
+        original.paste((0, 250, 0), (208, 30, 271, 70))
+        exif = Image.Exif()
+        exif[274] = 6
+        original.save(
+            self.home / "original.jpg",
+            format="MPO",
+            save_all=True,
+            append_images=[Image.new("RGB", (80, 50), "blue")],
+            exif=exif,
+        )
+        return {"ratio": 5.9, "x": 0.75, "y": 0.25}
+
     def request(self, path, token=None, data=None, origin=None, base=None):
         headers = {}
         if token is not None:
@@ -534,22 +554,7 @@ class CameraTest(unittest.TestCase):
             self.assertEqual(response.read(), b"\xff\xd8frame")
 
     def test_capture_saves_magnified_sensor_region_with_orientation(self):
-        viewport = {"ratio": 5.9, "x": 0.75, "y": 0.25}
-        (self.home / "viewport").write_text(
-            f"Current: 59\nCurrent: {(480 << 16) | 107}\n"
-        )
-        (self.home / "quality").write_text("Extra Fine")
-        original = Image.new("RGB", (320, 200), "red")
-        original.paste((0, 250, 0), (208, 30, 271, 70))
-        exif = Image.Exif()
-        exif[274] = 6
-        original.save(
-            self.home / "original.jpg",
-            format="MPO",
-            save_all=True,
-            append_images=[Image.new("RGB", (80, 50), "blue")],
-            exif=exif,
-        )
+        viewport = self.magnify()
         with self.request(
             "/api/capture", self.token, {"viewport": viewport}, self.base
         ) as response:
@@ -569,6 +574,42 @@ class CameraTest(unittest.TestCase):
                     assert isinstance(pixel, tuple)
                     r, g, b = pixel
                     self.assertGreater(g, max(r, b) + 150)
+
+    def test_companion_gets_the_untouched_photo_and_crops_the_same_area(self):
+        viewport = self.magnify()
+        photos = self.home / "camera-photos"
+        with self.request(
+            "/api/capture", self.token, {"viewport": viewport}, self.base
+        ) as response:
+            (cropped_on_pi,) = json.load(response)["files"]
+        with (
+            socket.create_server(("127.0.0.1", 0)) as listener,
+            tempfile.TemporaryDirectory() as gallery,
+        ):
+            self.wake(listener, PI_CAMERA_COMPANION="1")
+            base = f"http://127.0.0.1:{listener.getsockname()[1]}"
+            with self.request(
+                "/api/capture/scheduled",
+                *(self.token, {"viewport": viewport}, base, base),
+            ) as response:
+                (name,) = json.load(response)["files"]
+            self.addCleanup((photos / cropped_on_pi).unlink)
+            self.addCleanup((photos / name).unlink)
+            self.assertTrue(name.endswith("-framed-59-480-107.jpg"), name)
+            badges = {
+                entry["name"]: entry["scheduled"]
+                for entry in camera.gallery_details(photos)
+            }
+            self.assertEqual(badges[name], "scheduled")
+            self.assertEqual(
+                (photos / name).read_bytes(),
+                (self.home / "original.jpg").read_bytes(),
+            )
+            sync_gallery(photos, Path(gallery))
+            self.assertEqual(
+                (Path(gallery) / name).read_bytes(),
+                (photos / cropped_on_pi).read_bytes(),
+            )
 
     def test_service_sleeps_when_idle_and_starts_for_a_waiting_request(self):
         with (

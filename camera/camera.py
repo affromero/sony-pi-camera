@@ -24,17 +24,20 @@ from functools import lru_cache
 from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import ModuleType
 from typing import TYPE_CHECKING, cast
 from urllib.parse import unquote, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
-from PIL import Image, ImageOps
-from PIL.MpoImagePlugin import MpoImageFile
-
 if TYPE_CHECKING or __package__:
+    from camera.gallery.names import (
+        framing_suffix,
+        viewport_from_raw,
+    )
     from camera.rust_preview import RustPreview
     from camera.settings import SETTINGS, parse_setting
 else:
+    from gallery.names import framing_suffix, viewport_from_raw
     from rust_preview import RustPreview
     from settings import SETTINGS, parse_setting
 
@@ -43,6 +46,8 @@ PHOTOS = (Path.home() / "camera-photos").resolve()
 TOKEN_FILE = Path.home() / ".config/sony-pi-camera/camera-token"
 PORT = int(os.environ.get("PI_CAMERA_PORT", "8765"))
 LAN_PORT = 8766
+# A companion host shows the gallery and crops magnified photos.
+COMPANION = os.environ.get("PI_CAMERA_COMPANION") == "1"
 IDLE_SECONDS = float(os.environ.get("PI_CAMERA_IDLE_SECONDS", "60"))
 LOCK = threading.Lock()
 CONTROL = threading.Lock()
@@ -172,14 +177,6 @@ def viewport(output):
     return viewport_from_raw(ratio, point)
 
 
-def viewport_from_raw(ratio, point):
-    return {
-        "ratio": max(1, ratio / 10),
-        "x": (point >> 16) / 640,
-        "y": (point & 65535) / 428,
-    }
-
-
 def preview_frame(advice):
     if RUST_PREVIEW is None:
         raise RuntimeError("Rust camera backend has not been initialized")
@@ -287,7 +284,7 @@ def gallery_details(root):
                 continue
             if stat.S_ISREG(info.st_mode):
                 badge = re.fullmatch(
-                    r"\d{8}-\d{6}-[0-9a-f]{8}-(scheduled|sunrise|sunset|sun|fixed)(?:-framed)?\.[A-Za-z0-9]+",
+                    r"\d{8}-\d{6}-[0-9a-f]{8}-(scheduled|sunrise|sunset|sun|fixed)(?:-framed(?:-\d+){0,3})?\.[A-Za-z0-9]+",
                     name,
                 )
                 entries.append(
@@ -301,39 +298,13 @@ def gallery_details(root):
     return sorted(entries, key=lambda entry: entry["saved"], reverse=True)
 
 
-def save_framed_jpeg(source: Path, target: Path, state: dict) -> None:
-    with Image.open(source) as image:
-        # Sony may package the main JPEG and a secondary image as an MPO.
-        if image.format not in ("JPEG", "MPO"):
-            raise ValueError("The camera did not deliver a JPEG.")
-        width, height = image.size
-        w = max(1, round(width / state["ratio"]))
-        h = max(1, round(height / state["ratio"]))
-        x = max(0, min(width - w, round(state["x"] * width - w / 2)))
-        y = max(0, min(height - h, round(state["y"] * height - h / 2)))
-        # Sony's USB coordinates follow the sensor. Apply EXIF rotation
-        # after cropping to avoid rotating a full-size image in Pi memory.
-        cropped = image.crop((x, y, x + w, y + h))
-        framed = ImageOps.exif_transpose(cropped)
-        exif = image.getexif()
-        output_exif = Image.Exif()
-        for tag in (271, 272, 306):  # Make, model and timestamp.
-            if tag in exif:
-                output_exif[tag] = exif[tag]
-        exposure = exif.get_ifd(34665)
-        keep = (33434, 33437, 34855, 36867, 36868, 37386, 42036)
-        if exposure:
-            output_exif[34665] = {
-                k: exposure[k] for k in keep if k in exposure
-            }
-        framed.save(
-            target,
-            "JPEG",
-            quality=96,
-            subsampling=0,
-            exif=output_exif,
-            icc_profile=image.info.get("icc_profile"),
-        )
+def images() -> ModuleType:
+    """Load the Pillow code on first use to keep the waiting service small."""
+    if TYPE_CHECKING or __package__:
+        from camera.gallery import images as module
+    else:
+        from gallery import images as module
+    return module
 
 
 @contextmanager
@@ -405,8 +376,12 @@ def capture_photo(
                     "The camera did not deliver a JPEG for this crop. "
                     "Check the PC Remote RAW+J transfer setting."
                 )
-            target = directory / (name + "-framed.jpg")
-            save_framed_jpeg(jpeg, target, state)
+            if COMPANION:
+                target = directory / (name + framing_suffix(state) + ".jpg")
+                jpeg.rename(target)
+            else:
+                target = directory / (name + "-framed.jpg")
+                images().save_framed_jpeg(jpeg, target, state)
             files = [target]
         badge = capture_badge(trigger_micros) if scheduled else None
         saved = []
@@ -499,39 +474,6 @@ def tomorrow_forecast(
         TypeError,
     ):
         return None
-
-
-def jpeg_display_ranges(file: io.BufferedReader) -> list[tuple[int, int]]:
-    size = os.fstat(file.fileno()).st_size
-    with Image.open(file) as image:
-        if not isinstance(image, MpoImageFile):
-            return [(0, size)]
-        if image.mpinfo is None:
-            raise ValueError(
-                "The camera's multi-picture JPEG has no frame index."
-            )
-        frame_end = image.mpinfo[0xB002][0]["Size"]
-    # Remove the MP Index segment while preserving the first frame's JPEG data.
-    file.seek(2)
-    while file.tell() < min(frame_end, size):
-        start = file.tell()
-        header = file.read(4)
-        if len(header) != 4 or header[0] != 0xFF or header[1] in (0xDA, 0xD9):
-            break
-        end = start + 2 + int.from_bytes(header[2:], "big")
-        if not start + 4 <= end < frame_end <= size:
-            break
-        if (
-            header[1] == 0xE2
-            and end >= start + 8
-            and file.read(4) == b"MPF\x00"
-        ):
-            file.seek(frame_end - 2)
-            if file.read(2) == b"\xff\xd9":
-                return [(0, start), (end, frame_end - end)]
-            break
-        file.seek(end)
-    raise ValueError("The camera's multi-picture JPEG could not be displayed.")
 
 
 def schedule_forecast(settings: dict) -> dict | None:
@@ -856,14 +798,7 @@ class Handler(BaseHTTPRequestHandler):
                 item = photo(unquote(path[len("/api/thumbnail/") :]))
                 with THUMBNAILS:
                     if item.suffix.lower() in (".jpg", ".jpeg"):
-                        with Image.open(item) as image:
-                            image.draft("RGB", (256, 256))
-                            image.thumbnail((256, 256))
-                            encoded = io.BytesIO()
-                            ImageOps.exif_transpose(image).convert("RGB").save(
-                                encoded, "JPEG"
-                            )
-                        thumbnail = encoded.getvalue()
+                        thumbnail = images().thumbnail_jpeg(item)
                     else:
                         thumbnail = subprocess.run(
                             ["exiftool", "-b", "-ThumbnailImage", str(item)],
@@ -881,7 +816,7 @@ class Handler(BaseHTTPRequestHandler):
                         original,
                         mimetypes.guess_type(item.name)[0]
                         or "application/octet-stream",
-                        ranges=jpeg_display_ranges(original)
+                        ranges=images().jpeg_display_ranges(original)
                         if urlsplit(self.path).query == "display=1"
                         and item.suffix.lower() in (".jpg", ".jpeg")
                         else None,
