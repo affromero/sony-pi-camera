@@ -9,11 +9,17 @@ import os
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 from PIL import Image, ImageOps
-from pydantic import ConfigDict, Field, model_validator
+from pydantic import (
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    ValidationError,
+    model_validator,
+)
 from pydantic.dataclasses import dataclass
 
 from camera.clean.plate import (
@@ -104,6 +110,17 @@ class CleanSyncReport:
     streams_skipped: int
     pruned: int
     failed: int
+
+
+@dataclass(frozen=True, config=ConfigDict(extra="forbid"))
+class CleanPhotoEntry:
+    """How a cached clean photo was made."""
+
+    fingerprint: str
+    neighbors: tuple[str, ...]
+
+
+_CLEAN_INDEX_ADAPTER = TypeAdapter(dict[str, CleanPhotoEntry])
 
 
 def _mask_spec(config: CleanSyncConfig) -> dict[str, object]:
@@ -243,19 +260,32 @@ def _is_file_nonempty(path: Path) -> bool:
         return False
 
 
-def _load_clean_index(index_path: Path) -> dict[str, str]:
-    """Load cached clean-photo fingerprints from ``.index.json``."""
+def _load_clean_index(index_path: Path) -> dict[str, CleanPhotoEntry]:
+    """Load how each cached clean photo was made from ``.index.json``."""
     try:
-        data = json.loads(index_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        return _CLEAN_INDEX_ADAPTER.validate_json(index_path.read_bytes())
+    except (OSError, ValidationError):
         return {}
-    if not isinstance(data, dict):
-        return {}
-    return {
-        str(k): str(v)
-        for k, v in data.items()
-        if isinstance(k, str) and isinstance(v, str)
-    }
+
+
+def _can_keep_clean_photo(
+    entry: CleanPhotoEntry,
+    record: PhotoRecord,
+    neighbors: Sequence[PhotoRecord],
+    records: Mapping[str, PhotoRecord],
+    config: CleanSyncConfig,
+) -> bool:
+    """Return True when a clean photo still matches what it was made from.
+
+    The check uses the neighbors it was made with, so a new photo leaves
+    older clean photos alone. One that changed or is gone alters the
+    fingerprint. ``neighbors`` are the ones the photo would get now.
+    """
+    used = [records[path] for path in entry.neighbors if path in records]
+    return (
+        len(neighbors) <= len(used) <= config.max_neighbors
+        and _clean_photo_fingerprint(record, used, config) == entry.fingerprint
+    )
 
 
 def _prune_directory(folder: Path, expected: set[str]) -> int:
@@ -345,7 +375,8 @@ def _ensure_clean_photos(
     """Render vehicle-free JPEGs for scheduled photos using cached masks."""
     index_path = clean_dir / ".index.json"
     clean_index = {} if config.force else _load_clean_index(index_path)
-    next_index: dict[str, str] = {}
+    next_index: dict[str, CleanPhotoEntry] = {}
+    records = {record.rel_posix: record for record in scheduled}
     clean_paths: dict[str, Path] = {}
     cleaned = 0
     cached = 0
@@ -364,14 +395,16 @@ def _ensure_clean_photos(
             )
             if item.rel_posix in mask_paths
         ]
-        fp = _clean_photo_fingerprint(record, neighbors, config)
+        entry = clean_index.get(key)
         if (
-            not config.force
-            and clean_index.get(key) == fp
+            entry is not None
+            and _can_keep_clean_photo(
+                entry, record, neighbors, records, config
+            )
             and _is_file_nonempty(out_path)
         ):
             clean_paths[record.rel_posix] = out_path
-            next_index[key] = fp
+            next_index[key] = entry
             cached += 1
             continue
         try:
@@ -395,7 +428,12 @@ def _ensure_clean_photos(
                 quality=FULL_RES_FRAME_QUALITY,
             )
             clean_paths[record.rel_posix] = out_path
-            next_index[key] = fp
+            next_index[key] = CleanPhotoEntry(
+                fingerprint=_clean_photo_fingerprint(
+                    record, neighbors, config
+                ),
+                neighbors=tuple(item.rel_posix for item in neighbors),
+            )
             cleaned += 1
         except (OSError, RuntimeError, ValueError) as exc:
             failed += 1
@@ -403,7 +441,10 @@ def _ensure_clean_photos(
                 f"Clean photo build failed for {record.rel_posix}: {exc}\n"
             )
 
-    write_manifest(index_path, next_index)
+    write_manifest(
+        index_path,
+        _CLEAN_INDEX_ADAPTER.dump_python(next_index, mode="json"),
+    )
     return clean_paths, cleaned, cached, failed
 
 

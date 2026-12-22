@@ -342,7 +342,7 @@ python3 -m camera.morph.sync \
   --pic2panning /path/to/Photo2Panning/.venv/bin/pic2panning
 ```
 
-`camera.clean.sync` runs tiled SAM 3.1 (`unsloth/sam3.1`) vehicle segmentation, reconstructs masked road regions from locally aligned temporal neighbor frames at native resolution, caches masks and clean stills, and writes `<stream>-clean.mp4` plus `clean-manifest.json`. `camera.morph.sync` caches each consecutive photo pair under `<cache>/flow-pairs/` so every new scheduled capture only generates one new transition per stream and writes `<stream>-flow.mp4` / `<stream>-flow-clean.mp4` alongside `flow-manifest.json` / `flow-clean-manifest.json`.
+`camera.clean.sync` runs tiled SAM 3.1 (`unsloth/sam3.1`) vehicle segmentation, reconstructs masked road regions from locally aligned temporal neighbor frames at native resolution, caches masks and clean stills, and writes `<stream>-clean.mp4` plus `clean-manifest.json`. A clean still keeps the 12 neighbors it was made with, so a new photo does not remake older ones. It is made again when one of those photos changes or is deleted, when the settings change, or when it had fewer neighbors than it can get now. `--force` remakes them all. `camera.morph.sync` caches each consecutive photo pair under `<cache>/flow-pairs/` so every new scheduled capture only generates one new transition per stream and writes `<stream>-flow.mp4` / `<stream>-flow-clean.mp4` alongside `flow-manifest.json` / `flow-clean-manifest.json`.
 
 ## Optional camera uploads over Wi-Fi
 
