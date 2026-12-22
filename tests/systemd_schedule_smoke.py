@@ -8,6 +8,20 @@ from datetime import UTC, datetime, timedelta
 from http.client import HTTPConnection
 from pathlib import Path
 
+# Stands in for the camera's USB process. Closing a session takes a moment.
+STAND_IN = Path.home() / "stand-in-camera"
+SESSION_CLOSED = Path.home() / "session-closed"
+STAND_IN_SOURCE = f"""#!/usr/bin/python3
+import struct, sys, time
+from pathlib import Path
+frame = struct.pack("<III", 4, 10, 0) + bytes((255, 216, 255, 217))
+while sys.stdin.buffer.read(1) == b"P":
+    sys.stdout.buffer.write(frame)
+    sys.stdout.flush()
+time.sleep(1)
+Path({str(SESSION_CLOSED)!r}).touch()
+"""
+
 
 def request(token: str, schedule: dict | None = None) -> dict:
     http = HTTPConnection("127.0.0.1", 8765, timeout=15)
@@ -46,9 +60,23 @@ def wait_until_asleep(service: str) -> None:
     raise RuntimeError(f"{service} is still {state(service)}.")
 
 
+def stop_during_live_view(token: str, service: str) -> None:
+    """systemd may only kill the USB process after it closed its session."""
+    http = HTTPConnection("127.0.0.1", 8765, timeout=15)
+    http.request("GET", "/api/preview", headers={"X-Camera-Token": token})
+    assert http.getresponse().status == 200
+    http.close()
+    assert not SESSION_CLOSED.exists()
+    subprocess.run(["sudo", "systemctl", "stop", service], check=True)
+    assert SESSION_CLOSED.exists(), "The live view session was cut off."
+    assert state(service) == "inactive", state(service)
+
+
 def main() -> None:
     if os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
         raise SystemExit("This check requires a disposable GitHub runner.")
+    STAND_IN.write_text(STAND_IN_SOURCE)
+    STAND_IN.chmod(0o755)
     key = Path.home() / ".config/sony-pi-camera/camera-token"
     for _ in range(50):
         try:
@@ -102,6 +130,7 @@ def main() -> None:
         assert state(f"{dashboard}.socket") == "active"
         assert request(token)["times"] == []
         assert state(f"{dashboard}.service") == "active"
+    stop_during_live_view(token, f"{dashboard}.service")
 
 
 if __name__ == "__main__":

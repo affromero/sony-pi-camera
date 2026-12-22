@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Private camera interface. Access through an SSH tunnel only."""
 
-import atexit
 import base64
 import io
 import json
@@ -10,6 +9,7 @@ import os
 import pwd
 import re
 import secrets
+import signal
 import socket
 import ssl
 import stat
@@ -49,6 +49,9 @@ LAN_PORT = 8766
 # A companion host shows the gallery and crops magnified photos.
 COMPANION = os.environ.get("PI_CAMERA_COMPANION") == "1"
 IDLE_SECONDS = float(os.environ.get("PI_CAMERA_IDLE_SECONDS", "60"))
+# Covers a 30 second exposure with noise reduction. systemd kills the service
+# after TimeoutStopSec, so this has to stay below it.
+STOP_SECONDS = 75
 LOCK = threading.Lock()
 CONTROL = threading.Lock()
 THUMBNAILS = threading.BoundedSemaphore(2)
@@ -78,6 +81,19 @@ def camera_control() -> Generator[None, None, None]:
             yield
     finally:
         CONTROL.release()
+
+
+def release_camera() -> None:
+    """Let a running camera command finish, then close the USB session."""
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    deadline = time.monotonic() + STOP_SECONDS
+    # Holding both refuses new commands and waits for the running one.
+    for lock in (CONTROL, LOCK):
+        lock.acquire(timeout=max(0, deadline - time.monotonic()))
+    if RUST_PREVIEW is not None:
+        RUST_PREVIEW.stop()
+    # The request that waited for the camera still has to get its answer.
+    CameraHTTPServer.activity.wait_for_answers(2)
 
 
 def command(*args, cwd=None, timeout=90):
@@ -566,6 +582,11 @@ class Activity:
             self.open -= 1
             self.ended = time.monotonic()
 
+    def wait_for_answers(self, seconds: float) -> None:
+        deadline = time.monotonic() + seconds
+        while self.open and time.monotonic() < deadline:
+            time.sleep(0.05)
+
     def close_when_idle(self) -> bool:
         """Keep the lock once idle, so that nothing is accepted any more."""
         self.lock.acquire()
@@ -922,7 +943,6 @@ if __name__ == "__main__":
         os.getenv("PI_CAMERA_BACKEND_BINARY", ROOT / "sony-pi-preview")
     )
     RUST_PREVIEW = RustPreview(backend_path)
-    atexit.register(RUST_PREVIEW.stop)
     PHOTOS.mkdir(mode=0o700, parents=True, exist_ok=True)
     TOKEN_FILE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if not TOKEN_FILE.exists():
@@ -949,4 +969,10 @@ if __name__ == "__main__":
         else https_server(listener, cert, key)
         for listener in listeners
     ]
-    serve(servers, sleep_when_idle=sleep_when_idle)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit())
+    try:
+        serve(servers, sleep_when_idle=sleep_when_idle)
+    finally:
+        # atexit is too late. Python deletes the folder of a running capture
+        # before it calls anything registered there.
+        release_camera()

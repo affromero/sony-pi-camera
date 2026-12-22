@@ -166,6 +166,11 @@ operation through libgphoto2. Preview reuses a USB session and releases it
 after five idle seconds or before settings, focus or capture opens its own
 session. Use the service journal to inspect USB errors.
 
+When the service is stopped or the Pi restarts, a running photo finishes and
+the session is closed first. A camera that `lsusb` still lists can refuse every
+new session. Restarting the Pi does not help then. Switch the camera off and
+on, or replug its USB cable.
+
 The live viewer streams Rust camera JPEGs by default. Up to three viewers
 share one capture loop, which starts at most ten captures per second. Disable
 response buffering on the proxy. The camera controls read the magnification

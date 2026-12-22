@@ -671,6 +671,12 @@ class CameraTest(unittest.TestCase):
             server.shutdown()
 
     def test_service_finishes_a_long_exposure_before_it_sleeps(self):
+        self.finish_a_long_exposure(lambda service: None)
+
+    def test_stopped_service_still_finishes_a_long_exposure(self):
+        self.finish_a_long_exposure(subprocess.Popen.terminate)
+
+    def finish_a_long_exposure(self, meanwhile):
         (self.home / "viewport").write_text("Current: 0\nCurrent: 20971734")
         Image.new("RGB", (96, 64)).save(self.home / "original.jpg")
         (self.home / "shutter").unlink(missing_ok=True)
@@ -689,6 +695,7 @@ class CameraTest(unittest.TestCase):
             while not (self.home / "shutter").exists():
                 self.assertIsNone(service.poll())
                 time.sleep(0.05)
+            meanwhile(service)
             time.sleep(2.5)
             self.assertIsNone(service.poll())
             hold.unlink()
