@@ -337,7 +337,7 @@ python3 camera/timelapse.py \
   --output /path/to/timelapse
 ```
 
-`camera/timelapse.py` pre-generates EXIF-oriented 480px thumbnails and 2048px display previews, prunes removed files, and atomically overwrites `sunrise.mp4`, `sunset.mp4`, `sun.mp4`, and `all.mp4` along with `manifest.json` so disk usage stays bounded. Point `camera/sidedoor/web/server.mjs` at `CAMERA_UPSTREAM`, `CAMERA_TOKEN_FILE`, `PHOTO_ARCHIVE_DIR`, `PHOTO_CACHE_DIR`, and `TIMELAPSE_DIR` to serve cached thumbnails, fast display previews, untouched original downloads, and the daily timelapse player below the gallery.
+`camera/timelapse.py` pre-generates EXIF-oriented 480px thumbnails and 2048px display previews, prunes removed files, and atomically overwrites `sunrise.mp4`, `sunset.mp4`, `sun.mp4`, and `all.mp4` along with `manifest.json` so disk usage stays bounded. Point `camera/sidedoor/web/server.mjs` at `CAMERA_UPSTREAM`, `CAMERA_TOKEN_FILE`, `PHOTO_ARCHIVE_DIR`, `PHOTO_CACHE_DIR`, and `TIMELAPSE_DIR` to serve cached thumbnails, fast display previews, untouched original downloads, and the daily timelapse player below the gallery. Set `PHOTO_SYNC_COMMAND` to the absolute path of the script above. The viewer then runs it after every photo you take or delete, so the gallery follows within seconds.
 
 To enable the **No traffic** and **Flow** toggles on an Apple Silicon companion host (such as a Mac mini with 24 GB+ unified memory), run the offline vehicle-removal and Photo2Panning LTX-2.3 transition builders in a separate non-blocking job so fast photo syncs never stall:
 

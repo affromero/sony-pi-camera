@@ -1925,7 +1925,7 @@ $('capture').onclick = async () => {
     try {
       await post('/api/capture', {viewport});
       $('capture-status').textContent = viewport.ratio > 1 ? 'Cropped photo saved' : 'Photo saved';
-      await photos();
+      void photos();
     } catch (error) {
       $('capture-status').textContent = error.message;
     } finally {

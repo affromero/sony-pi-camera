@@ -617,6 +617,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         photosDir: process.env.PHOTO_ARCHIVE_DIR || '',
         cacheDir: process.env.PHOTO_CACHE_DIR || '',
         timelapseDir: process.env.TIMELAPSE_DIR || '',
+        syncCommand: process.env.PHOTO_SYNC_COMMAND || '',
       })
       : null;
     const camera = createCamera({

@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
 import { lstat, mkdir, open, readdir, readFile, realpath, rename, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { extname, join, resolve } from 'node:path';
+import { extname, isAbsolute, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -24,6 +24,7 @@ const THUMB_MAX_DIM = 360;
 const DISPLAY_MAX_DIM = 2048;
 const MAX_RENDER_CONCURRENCY = 4;
 const MAX_THUMB_MEMORY_ENTRIES = 256;
+const RECEIVE_TIMEOUT_MS = 45_000;
 
 export function cacheKey(name) {
   return createHash('sha256').update(name, 'utf8').digest('hex') + '.jpg';
@@ -94,9 +95,15 @@ export function createArchive({
   timelapseDir,
   pythonBin = process.env.TIMELAPSE_PYTHON || '',
   ffmpegBin = process.env.TIMELAPSE_FFMPEG || 'ffmpeg',
+  syncCommand = '',
 } = {}) {
+  if (syncCommand && !isAbsolute(syncCommand)) {
+    throw new Error('PHOTO_SYNC_COMMAND must be an absolute path');
+  }
   const inFlight = new Map();
   const thumbMemory = new Map();
+  let receiving = null;
+  let nextReceive = null;
   let activeRenders = 0;
   const renderQueue = [];
 
@@ -243,6 +250,32 @@ export function createArchive({
     }
     await walk(realRoot, '');
     return entries.sort((a, b) => b.saved - a.saved);
+  }
+
+  async function runSyncCommand() {
+    try {
+      await execFileAsync(syncCommand, [], { timeout: RECEIVE_TIMEOUT_MS });
+      return true;
+    } catch (error) {
+      console.error(`Photo sync failed: ${error.message}`);
+      return false;
+    }
+  }
+
+  // Copies the photos the camera host has now. False if that did not work.
+  // A copy in progress may have missed the latest change. Everyone who asks
+  // while it runs shares one more copy.
+  function receive() {
+    if (!syncCommand) return Promise.resolve(false);
+    if (receiving) {
+      nextReceive ??= receiving.then(() => {
+        nextReceive = null;
+        return receive();
+      });
+      return nextReceive;
+    }
+    receiving = runSyncCommand().finally(() => { receiving = null; });
+    return receiving;
   }
 
   async function thumbnail(name) {
@@ -657,6 +690,7 @@ export function createArchive({
     hasPhotos: Boolean(photosDir),
     hasTimelapse: Boolean(timelapseDir),
     list,
+    receive,
     thumbnail,
     depth,
     display,

@@ -2,6 +2,8 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 
+const ARRIVAL_WAIT_MS = 20_000;
+
 function resolveUpstream(upstream, port) {
   if (!upstream) return `http://127.0.0.1:${port}`;
   const parsed = new URL(upstream);
@@ -20,6 +22,7 @@ export function createCamera({ port, cameraToken, upstream: upstreamUrl, archive
   let nextCapture = 0;
   let downloads = 0;
   let mergeUpstreamUntil = 0;
+  let arriving = null;
 
   function request(path, signal, body) {
     return fetch(upstream + path, {
@@ -65,6 +68,8 @@ export function createCamera({ port, cameraToken, upstream: upstreamUrl, archive
   }
 
   async function mergedPhotos() {
+    // A photo that was just taken is on its way. The list shows it too.
+    if (arriving) await Promise.race([arriving, delay(ARRIVAL_WAIT_MS, undefined, { ref: false })]);
     const local = await archive.list();
     if (Date.now() > mergeUpstreamUntil) return local;
     try {
@@ -87,6 +92,22 @@ export function createCamera({ port, cameraToken, upstream: upstreamUrl, archive
     }
   }
 
+  function fetchNewPhoto() {
+    if (!archive?.hasPhotos) return;
+    const arrival = archive.receive().then((copied) => {
+      // Without a copy, the list also asks the camera host.
+      if (!copied) mergeUpstreamUntil = Date.now() + 180_000;
+      if (arriving === arrival) arriving = null;
+    });
+    arriving = arrival;
+  }
+
+  async function removePhoto(name) {
+    await archive.remove(name);
+    // A copy that was already running may have brought the photo back.
+    void archive.receive();
+  }
+
   async function json(path, body) {
     if (archive?.hasPhotos && body === undefined && path === '/api/photos?details=1') {
       return { status: 200, data: await mergedPhotos() };
@@ -94,10 +115,10 @@ export function createCamera({ port, cameraToken, upstream: upstreamUrl, archive
     const result = await request(path, AbortSignal.timeout(120000), body);
     if (result.ok) {
       const data = await result.json();
-      if (path === '/api/capture') mergeUpstreamUntil = Date.now() + 180_000;
+      if (path === '/api/capture') fetchNewPhoto();
       if (archive?.hasPhotos && path === '/api/delete' && typeof body?.name === 'string') {
         const safe = photoName(encodeURIComponent(body.name));
-        if (safe) await archive.remove(safe);
+        if (safe) await removePhoto(safe);
       }
       return { status: result.status, data };
     }
@@ -199,11 +220,11 @@ export function createCamera({ port, cameraToken, upstream: upstreamUrl, archive
         return 502;
       }
       if (result.status === 200 && path === '/api/capture') {
-        mergeUpstreamUntil = Date.now() + 180_000;
+        fetchNewPhoto();
       }
       if (archive?.hasPhotos && result.status === 200 && path === '/api/delete' && typeof body?.name === 'string') {
         const safe = photoName(encodeURIComponent(body.name));
-        if (safe) await archive.remove(safe);
+        if (safe) await removePhoto(safe);
       }
       for (const name of ['content-type', 'content-length', 'x-preview-backend',
         'x-magnification', 'x-magnifier-x', 'x-magnifier-y']) {
