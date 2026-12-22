@@ -6,7 +6,7 @@ import argparse
 import hashlib
 import itertools
 import json
-import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -22,6 +22,7 @@ from camera.clean.sync import CLEAN_PHOTOS_DIRNAME, clean_photo_key
 from camera.timelapse import (
     STREAM_DEFS,
     PhotoRecord,
+    concat_escape,
     load_existing_manifest,
     scan_photos,
     stream_frames,
@@ -58,6 +59,7 @@ DEFAULT_MORPH_NEGATIVE_PROMPT = (
 )
 PAIR_TIMEOUT_SECONDS = 3600
 STITCH_TIMEOUT_SECONDS = 600
+FFMPEG_FRAME_COUNT = re.compile(r"^frame=\s*(\d+)$", re.MULTILINE)
 MIN_STREAM_PHOTOS = 2
 MIN_TRANSITION_FRAMES = 9
 LTX_DIMENSION_MULTIPLE = 64
@@ -347,34 +349,47 @@ def stitch_morph_clips(
     target_mp4: Path,
     config: MorphSyncConfig,
 ) -> None:
-    """Concatenate pair clips while dropping duplicate boundary frames."""
+    """Join pair clips in order while dropping duplicate boundary frames.
+
+    FFmpeg reads the clips one after another from a list, so memory and open
+    files stay flat as a timelapse grows. Frames beyond the expected total
+    are kept, so the frame count shows when a clip is too long.
+    """
     if not clip_paths:
         msg = "Cannot stitch an empty sequence of morph clips."
         raise ValueError(msg)
     target_mp4.parent.mkdir(parents=True, exist_ok=True)
     stride = config.transition_frames - 1
-    filter_lines: list[str] = []
-    concat_inputs: list[str] = []
-    cmd: list[str] = [config.ffmpeg_bin, "-y", "-v", "error"]
-    for idx, clip in enumerate(clip_paths):
-        cmd.extend(["-i", str(clip)])
-        if idx == 0:
-            filter_lines.append("[0:v]setpts=PTS-STARTPTS[v0]")
-        else:
-            filter_lines.append(
-                f"[{idx}:v]trim=start_frame=1,setpts=PTS-STARTPTS[v{idx}]"
-            )
-        concat_inputs.append(f"[v{idx}]")
-    joined = "".join(concat_inputs)
-    filter_lines.append(f"{joined}concat=n={len(clip_paths)}:v=1:a=0[out]")
-    filter_graph = ";".join(filter_lines)
-    tmp_mp4 = target_mp4.parent / f".tmp-{target_mp4.stem}-{os.getpid()}.mp4"
-    cmd.extend(
-        [
-            "-filter_complex",
-            filter_graph,
-            "-map",
-            "[out]",
+    source_frames = len(clip_paths) * config.transition_frames
+    expected_frames = 1 + len(clip_paths) * stride
+    with tempfile.TemporaryDirectory(
+        prefix=".tmp-stitch-", dir=target_mp4.parent
+    ) as tmp_dir:
+        clip_list = Path(tmp_dir) / "clips.ffconcat"
+        lines = ["ffconcat version 1.0"]
+        lines.extend(
+            f"file '{concat_escape(clip.resolve())}'" for clip in clip_paths
+        )
+        clip_list.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        tmp_mp4 = Path(tmp_dir) / "stitched.mp4"
+        cmd = [
+            config.ffmpeg_bin,
+            "-y",
+            "-v",
+            "error",
+            "-progress",
+            "pipe:1",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+            str(clip_list),
+            "-vf",
+            (
+                f"select='eq(n,0)+gt(mod(n,{config.transition_frames}),0)"
+                f"+gte(n,{source_frames})',setpts=N/({config.fps}*TB)"
+            ),
             "-c:v",
             "libx264",
             "-pix_fmt",
@@ -398,8 +413,6 @@ def stitch_morph_clips(
             "mp4",
             str(tmp_mp4),
         ]
-    )
-    try:
         result = subprocess.run(
             cmd,
             capture_output=True,
@@ -408,13 +421,20 @@ def stitch_morph_clips(
             timeout=STITCH_TIMEOUT_SECONDS,
         )
         if result.returncode != 0:
-            detail = (result.stderr or result.stdout).strip()
+            detail = result.stderr.strip()
             msg = f"ffmpeg morph stitch failed ({result.returncode}): {detail}"
+            raise RuntimeError(msg)
+        frame_counts = FFMPEG_FRAME_COUNT.findall(result.stdout)
+        written_frames = int(frame_counts[-1]) if frame_counts else 0
+        if written_frames != expected_frames:
+            msg = (
+                f"Stitched {written_frames} frames from {len(clip_paths)} "
+                f"clips instead of {expected_frames}. Every clip must have "
+                f"{config.transition_frames} frames. {result.stderr}"
+            ).strip()
             raise RuntimeError(msg)
         tmp_mp4.chmod(0o644)
         tmp_mp4.replace(target_mp4)
-    finally:
-        tmp_mp4.unlink(missing_ok=True)
 
 
 def _is_cached_clip_ready(path: Path) -> bool:

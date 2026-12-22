@@ -42,6 +42,9 @@ MANIFEST_VERSION = 3
 DEFAULT_FALLBACK_WIDTH = 1920
 DEFAULT_FALLBACK_HEIGHT = 1280
 FULL_RES_FRAME_QUALITY = 95
+# x264 holds several full-size frames per thread, and defaults to more threads
+# than the machine has cores.
+ENCODER_THREADS = 4
 ROTATED_EXIF_ORIENTATIONS = {5, 6, 7, 8}
 
 
@@ -245,7 +248,7 @@ def stream_fingerprint(
     return hashlib.sha256(encoded).hexdigest()
 
 
-def _concat_escape(path: Path) -> str:
+def concat_escape(path: Path) -> str:
     return str(path).replace("'", "'\\''")
 
 
@@ -269,11 +272,11 @@ def encode_video(
         concat_file = Path(tmp_dir) / "frames.ffconcat"
         lines = ["ffconcat version 1.0"]
         for frame in frame_paths:
-            lines.append(f"file '{_concat_escape(frame)}'")
+            lines.append(f"file '{concat_escape(frame)}'")
             lines.append(f"duration {frame_duration:.6f}")
         # Repeat the last frame so ffmpeg's concat demuxer preserves its
         # duration instead of dropping it on the final timestamp.
-        lines.append(f"file '{_concat_escape(frame_paths[-1])}'")
+        lines.append(f"file '{concat_escape(frame_paths[-1])}'")
         concat_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
         tmp_mp4 = (
@@ -298,6 +301,8 @@ def encode_video(
             vf,
             "-c:v",
             "libx264",
+            "-threads",
+            str(ENCODER_THREADS),
             "-pix_fmt",
             "yuv420p",
             "-crf",

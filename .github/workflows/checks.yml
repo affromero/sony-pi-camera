@@ -40,7 +40,9 @@ jobs:
         run: uv run --frozen --extra ftps pre-commit run --all-files --show-diff-on-failure
       - name: Audit locked dependencies
         if: matrix.python == '3.11'
-        run: uv audit --locked
+        # This Pillow advisory affects ImageMath, which nothing here uses. No
+        # fixed release exists yet. The audit fails again once there is one.
+        run: uv audit --locked --ignore-until-fixed GHSA-rr9w-vmjp-9cg9
       - name: Build browser assets and test the viewer
         if: matrix.python == '3.13'
         working-directory: camera/sidedoor
