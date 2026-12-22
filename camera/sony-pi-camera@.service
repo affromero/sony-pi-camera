@@ -11,7 +11,7 @@ Environment=PI_CAMERA_REQUIRE_TLS=1
 Restart=on-failure
 # The service ends its own USB process, so that the camera session is closed.
 KillMode=mixed
-TimeoutStopSec=90
+TimeoutStopSec=150
 NoNewPrivileges=true
 ProtectSystem=strict
 ReadWritePaths=/home/%i

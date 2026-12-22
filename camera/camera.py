@@ -49,9 +49,9 @@ LAN_PORT = 8766
 # A companion host shows the gallery and crops magnified photos.
 COMPANION = os.environ.get("PI_CAMERA_COMPANION") == "1"
 IDLE_SECONDS = float(os.environ.get("PI_CAMERA_IDLE_SECONDS", "60"))
-# Covers a 30 second exposure with noise reduction. systemd kills the service
-# after TimeoutStopSec, so this has to stay below it.
-STOP_SECONDS = 75
+# A photo can keep the camera this long: 90 seconds for the command itself,
+# then the focus mode and the schedule lookup. TimeoutStopSec is longer.
+STOP_SECONDS = 130
 LOCK = threading.Lock()
 CONTROL = threading.Lock()
 THUMBNAILS = threading.BoundedSemaphore(2)
@@ -88,12 +88,23 @@ def release_camera() -> None:
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     deadline = time.monotonic() + STOP_SECONDS
     # Holding both refuses new commands and waits for the running one.
-    for lock in (CONTROL, LOCK):
+    if not all(
         lock.acquire(timeout=max(0, deadline - time.monotonic()))
+        for lock in (CONTROL, LOCK)
+    ):
+        print("Stopped in the middle of a camera command", flush=True)
     if RUST_PREVIEW is not None:
-        RUST_PREVIEW.stop()
-    # The request that waited for the camera still has to get its answer.
-    CameraHTTPServer.activity.wait_for_answers(2)
+        try:
+            RUST_PREVIEW.stop()
+        except (RuntimeError, subprocess.TimeoutExpired) as exc:
+            print(f"Camera session not closed: {exc}", flush=True)
+    # The request that waited for the camera still gets its answer. Later ones
+    # wait for the next start.
+    deadline = time.monotonic() + 2
+    while not CameraHTTPServer.activity.close_when_idle(0):
+        if time.monotonic() > deadline:
+            break
+        time.sleep(0.05)
 
 
 def command(*args, cwd=None, timeout=90):
@@ -573,7 +584,8 @@ class Activity:
     """Open requests, and when the last one ended."""
 
     def __init__(self) -> None:
-        self.lock = threading.Lock()
+        # A stop can find the main thread holding it already.
+        self.lock = threading.RLock()
         self.open = 0
         self.ended = time.monotonic()
 
@@ -582,15 +594,10 @@ class Activity:
             self.open -= 1
             self.ended = time.monotonic()
 
-    def wait_for_answers(self, seconds: float) -> None:
-        deadline = time.monotonic() + seconds
-        while self.open and time.monotonic() < deadline:
-            time.sleep(0.05)
-
-    def close_when_idle(self) -> bool:
+    def close_when_idle(self, seconds: float) -> bool:
         """Keep the lock once idle, so that nothing is accepted any more."""
         self.lock.acquire()
-        if self.open or time.monotonic() - self.ended < IDLE_SECONDS:
+        if self.open or time.monotonic() - self.ended < seconds:
             self.lock.release()
             return False
         return True
@@ -673,7 +680,7 @@ def serve(servers: list[CameraHTTPServer], *, sleep_when_idle: bool) -> None:
         return
     # systemd keeps the ports open. It starts the service again for a request
     # that arrives from here on.
-    while not CameraHTTPServer.activity.close_when_idle():
+    while not CameraHTTPServer.activity.close_when_idle(IDLE_SECONDS):
         time.sleep(1)
 
 

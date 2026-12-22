@@ -658,11 +658,10 @@ class CameraTest(unittest.TestCase):
         listener = socket.create_server(("127.0.0.1", 0))
         with (
             mock.patch.object(camera.CameraHTTPServer, "activity", activity),
-            mock.patch.object(camera, "IDLE_SECONDS", 0),
             camera.http_server(listener) as server,
         ):
             Thread(target=server.serve_forever, daemon=True).start()
-            self.assertTrue(activity.close_when_idle())
+            self.assertTrue(activity.close_when_idle(0))
             with socket.create_connection(listener.getsockname()):
                 time.sleep(0.5)
                 # systemd sees the same and starts the service again.

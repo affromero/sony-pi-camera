@@ -167,9 +167,9 @@ after five idle seconds or before settings, focus or capture opens its own
 session. Use the service journal to inspect USB errors.
 
 When the service is stopped or the Pi restarts, a running photo finishes and
-the session is closed first. A camera that `lsusb` still lists can refuse every
-new session. Restarting the Pi does not help then. Switch the camera off and
-on, or replug its USB cable.
+the session is closed first. After a long exposure that can take two minutes.
+A camera that `lsusb` still lists can refuse every new session. Restarting the
+Pi does not help then. Switch the camera off and on, or replug its USB cable.
 
 The live viewer streams Rust camera JPEGs by default. Up to three viewers
 share one capture loop, which starts at most ten captures per second. Disable
