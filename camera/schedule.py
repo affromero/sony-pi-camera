@@ -30,6 +30,7 @@ HEADER = "# Managed by Sony Pi Camera\n"
 EMPTY = "# Camera schedule cleared. Time zone: "
 SOLAR = "# Sony Pi Camera solar rules: "
 UNIT_DIR = Path("/etc/systemd/system")
+IDLE_SECONDS = 60
 
 
 def timezone(value: object) -> str:
@@ -543,8 +544,13 @@ def serve(user: str) -> None:
     pwd.getpwnam(user)
     unit = f"sony-pi-capture@{user}.timer"
     with socket.socket(fileno=3) as listener:
+        # systemd keeps the socket and starts this again for the next request.
+        listener.settimeout(IDLE_SECONDS)
         while True:
-            conn, _ = listener.accept()
+            try:
+                conn, _ = listener.accept()
+            except TimeoutError:
+                return
             with conn:
                 conn.settimeout(3)
                 try:

@@ -19,7 +19,7 @@ cargo build --locked --release --manifest-path camera/rust-preview/Cargo.toml
 sudo sh camera/install.sh
 ```
 
-The installer starts a systemd service under your account. To view its status or troubleshoot a busy USB device, use these commands. Close other software holding the camera before restarting the service.
+The installer sets up a systemd service under your account. The dashboard starts with the first request and stops after a minute without one, which leaves the Pi's memory free. An inactive service is normal while nobody uses it. To view its status or troubleshoot a busy USB device, use these commands. Close other software holding the camera before you reload the dashboard.
 
 ```sh
 systemctl status "sony-pi-camera@$USER"

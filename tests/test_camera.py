@@ -4,6 +4,7 @@ import base64
 import io
 import json
 import os
+import select
 import socket
 import ssl
 import subprocess
@@ -25,6 +26,29 @@ from camera import camera
 
 SERVER = Path(__file__).resolve().parents[1] / "camera/camera.py"
 SCHEDULE = SERVER.with_name("scheduled_capture.py")
+# Hands over open ports the way systemd does.
+LIKE_SYSTEMD = """
+import fcntl, os, sys
+server, *ports = sys.argv[1:]
+ports = [fcntl.fcntl(int(port), fcntl.F_DUPFD, 50) for port in ports]
+for number, port in enumerate(ports, 3):
+    os.dup2(port, number)
+os.environ.update(LISTEN_FDS=str(len(ports)), LISTEN_PID=str(os.getpid()))
+os.execv(sys.executable, [sys.executable, server])
+"""
+
+
+def make_certificate(cert, key, name):
+    options = (
+        "req -x509 -newkey rsa:2048 -nodes -subj /CN=camera "
+        "-addext basicConstraints=critical,CA:TRUE "
+        f"-addext subjectAltName=DNS:{name}"
+    ).split()
+    subprocess.run(
+        ["openssl", *options, "-keyout", str(key), "-out", str(cert)],
+        check=True,
+        capture_output=True,
+    )
 
 
 class ApertureTest(unittest.TestCase):
@@ -319,6 +343,7 @@ class CameraTest(unittest.TestCase):
         fake_camera.chmod(0o700)
         (cls.home / "focus-mode").write_text("Automatic\n")
         env["PI_CAMERA_BACKEND_BINARY"] = str(fake_camera)
+        cls.env = env
         cls.process = subprocess.Popen([sys.executable, str(SERVER)], env=env)
         token_file = cls.home / ".config/sony-pi-camera/camera-token"
         for _ in range(100):
@@ -335,7 +360,21 @@ class CameraTest(unittest.TestCase):
         cls.process.wait(timeout=5)
         cls.tmp.cleanup()
 
-    def request(self, path, token=None, data=None, origin=None):
+    def wake(self, *listeners, **env):
+        ports = [listener.fileno() for listener in listeners]
+        service = subprocess.Popen(
+            [
+                *(sys.executable, "-c", LIKE_SYSTEMD),
+                *(str(SERVER), *map(str, ports)),
+            ],
+            env=dict(self.env, PI_CAMERA_IDLE_SECONDS="1", **env),
+            pass_fds=ports,
+        )
+        self.addCleanup(service.wait)
+        self.addCleanup(service.kill)
+        return service
+
+    def request(self, path, token=None, data=None, origin=None, base=None):
         headers = {}
         if token is not None:
             headers["X-Camera-Token"] = token
@@ -343,7 +382,8 @@ class CameraTest(unittest.TestCase):
             headers["Origin"] = origin
         body = None if data is None else json.dumps(data).encode()
         return urllib.request.urlopen(
-            urllib.request.Request(self.base + path, body, headers), timeout=5
+            urllib.request.Request((base or self.base) + path, body, headers),
+            timeout=10,
         )
 
     def setUp(self):
@@ -530,6 +570,93 @@ class CameraTest(unittest.TestCase):
                     r, g, b = pixel
                     self.assertGreater(g, max(r, b) + 150)
 
+    def test_service_sleeps_when_idle_and_starts_for_a_waiting_request(self):
+        with (
+            socket.create_server(("127.0.0.1", 0)) as listener,
+            ThreadPoolExecutor(1) as pool,
+        ):
+            base = f"http://127.0.0.1:{listener.getsockname()[1]}"
+            for _ in range(2):
+                waiting = pool.submit(
+                    self.request, "/api/photos", self.token, base=base
+                )
+                service = self.wake(listener)
+                with waiting.result(timeout=15) as response:
+                    self.assertIn("example.jpg", json.load(response))
+                self.assertEqual(service.wait(timeout=15), 0)
+
+    def test_encrypted_port_wakes_it_and_silent_clients_let_it_sleep(self):
+        folder = self.home / ".config/sony-pi-camera"
+        cert, key = folder / "camera.crt", folder / "camera.key"
+        host = f"{socket.gethostname()}.local"
+        make_certificate(cert, key, host)
+        self.addCleanup(cert.unlink)
+        self.addCleanup(key.unlink)
+        client = ssl.create_default_context(cafile=str(cert))
+        with (
+            socket.create_server(("127.0.0.1", 0)) as local,
+            socket.create_server(("::1", 0), family=socket.AF_INET6) as lan,
+        ):
+            address = lan.getsockname()[:2]
+            for silent in (local.getsockname(), address):
+                self.addCleanup(socket.create_connection(silent).close)
+            waiting = socket.create_connection(address, timeout=15)
+            service = self.wake(local, lan)
+            with client.wrap_socket(waiting, server_hostname=host) as secure:
+                secure.sendall(
+                    f"GET /api/photos HTTP/1.0\r\nHost: {host}:{address[1]}"
+                    f"\r\nX-Camera-Token: {self.token}\r\n\r\n".encode()
+                )
+                answer = b"".join(iter(lambda: secure.recv(4096), b""))
+            self.assertIn(b"example.jpg", answer)
+            self.assertEqual(service.wait(timeout=15), 0)
+
+    def test_a_request_that_comes_too_late_waits_for_the_next_start(self):
+        activity = camera.Activity()
+        listener = socket.create_server(("127.0.0.1", 0))
+        with (
+            mock.patch.object(camera.CameraHTTPServer, "activity", activity),
+            mock.patch.object(camera, "IDLE_SECONDS", 0),
+            camera.http_server(listener) as server,
+        ):
+            Thread(target=server.serve_forever, daemon=True).start()
+            self.assertTrue(activity.close_when_idle())
+            with socket.create_connection(listener.getsockname()):
+                time.sleep(0.5)
+                # systemd sees the same and starts the service again.
+                self.assertTrue(select.select([listener], [], [], 0)[0])
+            activity.lock.release()
+            server.shutdown()
+
+    def test_service_finishes_a_long_exposure_before_it_sleeps(self):
+        (self.home / "viewport").write_text("Current: 0\nCurrent: 20971734")
+        Image.new("RGB", (96, 64)).save(self.home / "original.jpg")
+        (self.home / "shutter").unlink(missing_ok=True)
+        hold = self.home / "hold-shutter"
+        hold.touch()
+        self.addCleanup(hold.unlink, missing_ok=True)
+        with (
+            socket.create_server(("127.0.0.1", 0)) as listener,
+            ThreadPoolExecutor(1) as pool,
+        ):
+            base = f"http://127.0.0.1:{listener.getsockname()[1]}"
+            service = self.wake(listener)
+            capture = pool.submit(
+                self.request, "/api/capture", self.token, {}, base, base
+            )
+            while not (self.home / "shutter").exists():
+                self.assertIsNone(service.poll())
+                time.sleep(0.05)
+            time.sleep(2.5)
+            self.assertIsNone(service.poll())
+            hold.unlink()
+            with capture.result(timeout=15) as response:
+                (name,) = json.load(response)["files"]
+            saved = self.home / "camera-photos" / name
+            self.addCleanup(saved.unlink)
+            self.assertTrue(saved.is_file())
+            self.assertEqual(service.wait(timeout=15), 0)
+
     def test_thumbnail_resizes_an_ordinary_jpeg_and_applies_orientation(self):
         path = self.home / "camera-photos" / "thumbnail-fixture.jpg"
         exif = Image.Exif()
@@ -599,31 +726,7 @@ class CameraTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             cert, key = root / "localhost.crt", root / "localhost.key"
-            subprocess.run(
-                [
-                    "openssl",
-                    "req",
-                    "-x509",
-                    "-newkey",
-                    "rsa:2048",
-                    "-nodes",
-                    "-subj",
-                    "/CN=localhost",
-                    "-addext",
-                    "basicConstraints=critical,CA:TRUE",
-                    "-addext",
-                    "subjectAltName=DNS:localhost",
-                    "-keyout",
-                    str(key),
-                    "-out",
-                    str(cert),
-                ],
-                check=True,
-                capture_output=True,
-            )
-            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            context.minimum_version = ssl.TLSVersion.TLSv1_2
-            context.load_cert_chain(cert, key)
+            make_certificate(cert, key, "localhost")
             client = ssl.create_default_context(cafile=str(cert))
             frame = Image.new("RGB", (96, 64), "blue")
             frame.save(root / "single.jpg")
@@ -633,19 +736,20 @@ class CameraTest(unittest.TestCase):
                 append_images=[Image.new("RGB", (24, 16), "red")],
             )
             with (
-                camera.CameraHTTPServer(
-                    ("127.0.0.1", 0), (), "https"
+                camera.https_server(
+                    socket.create_server(("127.0.0.1", 0)), cert, key
                 ) as server,
                 mock.patch.object(camera, "PHOTOS", root),
                 mock.patch.object(camera, "TOKEN", self.token, create=True),
             ):
-                address = f"localhost:{server.server_port}"
+                address = f"localhost:{server.server_address[1]}"
                 server.allowed_hosts = (address,)
-                server.socket = context.wrap_socket(
-                    server.socket, server_side=True
-                )
                 worker = Thread(target=server.serve_forever)
                 worker.start()
+                # Other clients are served while this one stays silent.
+                port = server.server_address[1]
+                silent = socket.create_connection(("127.0.0.1", port))
+                self.addCleanup(silent.close)
                 try:
                     for name in ("single.jpg", "multi.jpg"):
                         with self.subTest(name=name):

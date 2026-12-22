@@ -14,6 +14,7 @@ import socket
 import ssl
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -42,6 +43,7 @@ PHOTOS = (Path.home() / "camera-photos").resolve()
 TOKEN_FILE = Path.home() / ".config/sony-pi-camera/camera-token"
 PORT = int(os.environ.get("PI_CAMERA_PORT", "8765"))
 LAN_PORT = 8766
+IDLE_SECONDS = float(os.environ.get("PI_CAMERA_IDLE_SECONDS", "60"))
 LOCK = threading.Lock()
 CONTROL = threading.Lock()
 THUMBNAILS = threading.BoundedSemaphore(2)
@@ -422,8 +424,9 @@ def capture_photo(
 def capture_badge(trigger_micros: object) -> str:
     if type(trigger_micros) is int:
         try:
+            # The schedule service may have to start before it can answer.
             kind = schedule_request(
-                {"triggerMicros": trigger_micros}, timeout=3
+                {"triggerMicros": trigger_micros}, timeout=30
             ).get("kind")
             if kind in ("sunrise", "sunset", "sun", "fixed"):
                 return kind
@@ -608,19 +611,113 @@ def address_matches(data: object) -> list[dict]:
         ) from None
 
 
+class Activity:
+    """Open requests, and when the last one ended."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.open = 0
+        self.ended = time.monotonic()
+
+    def end_request(self) -> None:
+        with self.lock:
+            self.open -= 1
+            self.ended = time.monotonic()
+
+    def close_when_idle(self) -> bool:
+        """Keep the lock once idle, so that nothing is accepted any more."""
+        self.lock.acquire()
+        if self.open or time.monotonic() - self.ended < IDLE_SECONDS:
+            self.lock.release()
+            return False
+        return True
+
+
 class CameraHTTPServer(ThreadingHTTPServer):
+    activity = Activity()
+
     def __init__(
         self,
-        address: tuple[str, int],
+        listener: socket.socket,
         allowed_hosts: tuple[str, ...],
         scheme: str,
     ) -> None:
         self.allowed_hosts = allowed_hosts
         self.scheme = scheme
-        super().__init__(address, Handler)
+        super().__init__(
+            listener.getsockname(), Handler, bind_and_activate=False
+        )
+        self.socket.close()
+        self.socket = listener
+
+    def get_request(self):
+        with self.activity.lock:
+            request = super().get_request()
+            self.activity.open += 1
+        return request
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.activity.end_request()
+
+    def handle_error(self, request, client_address):
+        # A client that hangs up or fails its TLS handshake ends up here.
+        # Camera and file errors were already answered by the handler.
+        if not isinstance(sys.exception(), OSError):
+            super().handle_error(request, client_address)
+
+
+def http_server(listener: socket.socket) -> CameraHTTPServer:
+    port = listener.getsockname()[1]
+    names = (f"localhost:{port}", f"127.0.0.1:{port}")
+    return CameraHTTPServer(listener, names, "http")
+
+
+def https_server(
+    listener: socket.socket, cert: Path, key: Path
+) -> CameraHTTPServer:
+    names = (f"{socket.gethostname()}.local:{listener.getsockname()[1]}",)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_cert_chain(cert, key)
+    # Each request thread does its own handshake. A client that connects and
+    # stays silent would otherwise block all the others.
+    listener = context.wrap_socket(
+        listener, server_side=True, do_handshake_on_connect=False
+    )
+    return CameraHTTPServer(listener, names, "https")
+
+
+def systemd_listeners() -> list[socket.socket]:
+    """Return the ports systemd opened for this process (sd_listen_fds)."""
+    if os.environ.get("LISTEN_PID") != str(os.getpid()):
+        return []
+    count = int(os.environ["LISTEN_FDS"])
+    return [socket.socket(fileno=3 + index) for index in range(count)]
+
+
+def serve(servers: list[CameraHTTPServer], *, sleep_when_idle: bool) -> None:
+    threads = [
+        threading.Thread(target=server.serve_forever, daemon=True)
+        for server in servers
+    ]
+    for thread in threads:
+        thread.start()
+    if not sleep_when_idle:
+        threads[0].join()
+        return
+    # systemd keeps the ports open. It starts the service again for a request
+    # that arrives from here on.
+    while not CameraHTTPServer.activity.close_when_idle():
+        time.sleep(1)
 
 
 class Handler(BaseHTTPRequestHandler):
+    # Drop a connection that sends nothing. It would keep the service awake.
+    timeout = IDLE_SECONDS
+
     @property
     def camera_server(self) -> CameraHTTPServer:
         return cast(CameraHTTPServer, self.server)
@@ -900,26 +997,21 @@ if __name__ == "__main__":
         with os.fdopen(descriptor, "w") as stream:
             stream.write(secrets.token_urlsafe(32))
     TOKEN = TOKEN_FILE.read_text().strip()
-    local = CameraHTTPServer(
-        ("127.0.0.1", PORT),
-        (f"localhost:{PORT}", f"127.0.0.1:{PORT}"),
-        "http",
-    )
     cert = TOKEN_FILE.parent / "camera.crt"
     key = TOKEN_FILE.parent / "camera.key"
-    if os.environ.get("PI_CAMERA_REQUIRE_TLS") == "1" and not (
-        cert.is_file() and key.is_file()
-    ):
+    has_tls = cert.is_file() and key.is_file()
+    if os.environ.get("PI_CAMERA_REQUIRE_TLS") == "1" and not has_tls:
         raise RuntimeError("Camera TLS certificate or key is missing")
-    if cert.exists() and key.exists():
-        lan = CameraHTTPServer(
-            ("0.0.0.0", LAN_PORT),
-            (f"{socket.gethostname()}.local:{LAN_PORT}",),
-            "https",
-        )
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.minimum_version = ssl.TLSVersion.TLSv1_2
-        context.load_cert_chain(cert, key)
-        lan.socket = context.wrap_socket(lan.socket, server_side=True)
-        threading.Thread(target=lan.serve_forever, daemon=True).start()
-    local.serve_forever()
+    listeners = systemd_listeners()
+    sleep_when_idle = bool(listeners)
+    if not listeners:
+        listeners = [socket.create_server(("127.0.0.1", PORT))]
+        if has_tls:
+            listeners.append(socket.create_server(("0.0.0.0", LAN_PORT)))
+    servers = [
+        http_server(listener)
+        if listener.getsockname()[0] == "127.0.0.1"
+        else https_server(listener, cert, key)
+        for listener in listeners
+    ]
+    serve(servers, sleep_when_idle=sleep_when_idle)

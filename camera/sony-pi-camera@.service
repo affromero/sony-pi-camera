@@ -1,6 +1,7 @@
 [Unit]
 Description=Sony Pi Camera dashboard for %i
-After=network.target
+Requires=sony-pi-camera@%i.socket
+After=network.target sony-pi-camera@%i.socket
 
 [Service]
 User=%i
@@ -13,6 +14,3 @@ ProtectSystem=strict
 ReadWritePaths=/home/%i
 PrivateTmp=true
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
-
-[Install]
-WantedBy=multi-user.target

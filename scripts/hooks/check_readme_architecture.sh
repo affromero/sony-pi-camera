@@ -41,6 +41,7 @@ COMPONENT_MAP: dict[str, str] = {
     "camera/camera.py": "Camera",
     "camera/settings.py": "Camera",
     "camera/sony-pi-camera@.service": "Camera",
+    "camera/sony-pi-camera@.socket": "Camera",
     "camera/rust_preview.py": "Worker",
     "camera/rust-preview/Cargo.toml": "Worker",
     "camera/schedule.py": "Schedule",
