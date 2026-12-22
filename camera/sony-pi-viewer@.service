@@ -1,7 +1,7 @@
 [Unit]
 Description=Sony Pi Camera browser viewer for %i
-Requires=sony-pi-camera@%i.service
-After=sony-pi-camera@%i.service
+Requires=sony-pi-camera@%i.socket
+After=sony-pi-camera@%i.socket
 
 [Service]
 Type=simple

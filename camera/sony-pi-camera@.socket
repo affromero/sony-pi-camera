@@ -1,0 +1,9 @@
+[Unit]
+Description=Sony Pi Camera dashboard ports for %i
+
+[Socket]
+ListenStream=127.0.0.1:8765
+ListenStream=0.0.0.0:8766
+
+[Install]
+WantedBy=sockets.target

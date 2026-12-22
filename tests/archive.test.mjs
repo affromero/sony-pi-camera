@@ -5,6 +5,7 @@ import { BlockList } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { cacheKey, createArchive, parseByteRange } from '../camera/sidedoor/web/archive.mjs';
 import { createCamera } from '../camera/sidedoor/web/camera.mjs';
 import { createRelay } from '../camera/sidedoor/web/relay.mjs';
@@ -42,6 +43,127 @@ function call(port, path, { method = 'GET', host = 'livecamera.local', cookie, e
   });
 }
 
+async function until(condition) {
+  const deadline = Date.now() + 10_000;
+  while (!await condition()) {
+    assert.ok(Date.now() < deadline, 'This did not happen in time.');
+    await delay(20);
+  }
+}
+
+// A camera host with its own photo folder, and a viewer that copies from it.
+async function photoCompanion(t) {
+  const root = await mkdtemp(join(tmpdir(), 'sony-camera-companion-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const onCamera = join(root, 'camera');
+  const photosDir = join(root, 'photos');
+  await mkdir(onCamera);
+  await mkdir(photosDir);
+  const syncCommand = join(root, 'receive.sh');
+  await writeFile(syncCommand, `#!/bin/sh
+cd '${root}' || exit 1
+mkdir running || touch overlap
+while [ -e slow ]; do sleep 0.05; done
+[ ! -e offline ] || { rmdir running; echo 'The camera host is away.' >&2; exit 1; }
+rm -f photos/*
+for photo in camera/*; do [ ! -e "$photo" ] || cp "$photo" photos/; done
+while [ -e lingering ]; do sleep 0.05; done
+rmdir running
+`, { mode: 0o700 });
+  const asked = [];
+  const host = createServer(async (req, res) => {
+    asked.push(req.url);
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks)) : undefined;
+    let answer = { ok: true };
+    if (req.url === '/api/capture') {
+      const name = `2026121${asked.length}-134848-aaaa1111-sun.jpg`;
+      await writeFile(join(onCamera, name), 'photo');
+      answer = { ok: true, files: [name] };
+    } else if (req.url === '/api/delete') {
+      await rm(join(onCamera, body.name));
+    } else {
+      answer = (await readdir(onCamera)).map((name) => ({ name, saved: 1 }));
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(answer));
+  });
+  t.after(() => host.close());
+  const camera = createCamera({
+    upstream: `http://127.0.0.1:${await listen(host)}`,
+    cameraToken: 'token',
+    archive: createArchive({ photosDir, syncCommand }),
+  });
+  const page = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    await camera.cameraControl(req.url, res, JSON.parse(Buffer.concat(chunks)));
+  });
+  t.after(() => page.close());
+  const pagePort = await listen(page);
+  return {
+    root,
+    photosDir,
+    asked,
+    // The gallery and the control page send their requests on separate ways.
+    routes: {
+      gallery: async (path, body) => (await camera.json(path, body)).data,
+      controls: async (path, body) => (await call(pagePort, path, { method: 'POST', body })).data,
+    },
+    names: async () => (await camera.json('/api/photos?details=1')).data.map(({ name }) => name),
+  };
+}
+
+test('the list right after a shot shows the new photo without asking the camera host', async (t) => {
+  const { asked, names, routes } = await photoCompanion(t);
+  for (const send of Object.values(routes)) {
+    const { files: [name] } = await send('/api/capture', {});
+    assert.ok((await names()).includes(name));
+  }
+  assert.deepEqual(asked, ['/api/capture', '/api/capture']);
+});
+
+test('quick shots all arrive, one copy at a time', async (t) => {
+  const { root, photosDir, names, routes } = await photoCompanion(t);
+  const shoot = async () => (await routes.gallery('/api/capture', {})).files[0];
+  await writeFile(join(root, 'lingering'), '');
+  const shots = [await shoot()];
+  await until(async () => (await readdir(photosDir)).length === 1);
+  // The copy in progress has missed these.
+  for (let shot = 0; shot < 3; shot++) shots.push(await shoot());
+  await rm(join(root, 'lingering'));
+  assert.deepEqual((await names()).sort(), shots.sort());
+  assert.equal((await readdir(root)).includes('overlap'), false);
+});
+
+test('a new photo is listed from the camera host while copying fails', async (t) => {
+  const log = t.mock.method(console, 'error', () => {});
+  const { root, photosDir, names, routes } = await photoCompanion(t);
+  await writeFile(join(root, 'offline'), '');
+  const { files } = await routes.gallery('/api/capture', {});
+  assert.deepEqual(await names(), files);
+  assert.deepEqual(await readdir(photosDir), []);
+  assert.match(log.mock.calls[0].arguments[0], /The camera host is away/);
+});
+
+test('a deleted photo stays away even if a running copy brings it back', async (t) => {
+  const { root, photosDir, names, routes } = await photoCompanion(t);
+  for (const send of Object.values(routes)) {
+    const { files: [name] } = await send('/api/capture', {});
+    assert.ok((await names()).includes(name));
+    await writeFile(join(root, 'slow'), '');
+    await send('/api/delete', { name });
+    assert.deepEqual(await names(), []);
+    await writeFile(join(photosDir, name), 'late copy');
+    await rm(join(root, 'slow'));
+    await until(async () => (await names()).length === 0);
+  }
+});
+
+test('the copy command has to be an absolute path', () => {
+  assert.throws(() => createArchive({ photosDir: '/photos', syncCommand: 'receive.sh' }), /absolute/);
+});
+
 test('parseByteRange handles full, partial, suffix, clamped, and invalid ranges', () => {
   assert.deepEqual(parseByteRange(undefined, 100), { kind: 'full' });
   assert.deepEqual(parseByteRange('bytes=0-1', 100), { kind: 'partial', start: 0, end: 1 });
@@ -68,7 +190,7 @@ test('LAN viewer runs without access.json and serves cached photos and range-see
   await mkdir(timelapseDir, { recursive: true });
 
   const photoName = '20261214-214947-57e160b9-sunset.jpg';
-  const sunPhotoName = '20261214-135012-1234abcd-sun.jpg';
+  const sunPhotoName = '20261214-135012-1234abcd-sun-framed-20-320-214.jpg';
   const photoPath = join(photosDir, photoName);
   await writeFile(photoPath, 'full-resolution-original');
   await writeFile(join(photosDir, sunPhotoName), 'sun-angle-original');

@@ -31,6 +31,21 @@ def request(token: str, schedule: dict | None = None) -> dict:
         http.close()
 
 
+def state(unit: str) -> str:
+    result = subprocess.run(
+        ["systemctl", "is-active", unit], capture_output=True, text=True
+    )
+    return result.stdout.strip()
+
+
+def wait_until_asleep(service: str) -> None:
+    for _ in range(100):
+        if state(service) == "inactive":
+            return
+        time.sleep(0.2)
+    raise RuntimeError(f"{service} is still {state(service)}.")
+
+
 def main() -> None:
     if os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
         raise SystemExit("This check requires a disposable GitHub runner.")
@@ -81,6 +96,12 @@ def main() -> None:
     assert subprocess.run(
         ["systemctl", "is-active", "--quiet", unit]
     ).returncode
+    dashboard = f"sony-pi-camera@{os.environ['USER']}"
+    for _ in range(2):
+        wait_until_asleep(f"{dashboard}.service")
+        assert state(f"{dashboard}.socket") == "active"
+        assert request(token)["times"] == []
+        assert state(f"{dashboard}.service") == "active"
 
 
 if __name__ == "__main__":

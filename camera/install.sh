@@ -80,7 +80,12 @@ if [ ! -e "$config_dir/transfer-password" ]; then
   openssl rand -hex 12 > "$config_dir/transfer-password"
   chown "$SUDO_USER" "$config_dir/transfer-password"
 fi
-install -d -m 755 /opt/pi-camera
+# Earlier versions started the dashboard at boot and kept it running. It stops
+# further down, once the new units are loaded and no viewer depends on it.
+if [ -L "/etc/systemd/system/multi-user.target.wants/sony-pi-camera@$SUDO_USER.service" ]; then
+  systemctl disable "sony-pi-camera@$SUDO_USER.service"
+fi
+install -d -m 755 /opt/pi-camera /opt/pi-camera/gallery
 install -m 755 "$backend_binary" /opt/pi-camera/sony-pi-preview
 install -m 644 "$project_dir/camera.py" "$project_dir/camera.html" \
   "$project_dir/rust_preview.py" \
@@ -90,6 +95,9 @@ install -m 644 "$project_dir/camera.py" "$project_dir/camera.html" \
   "$project_dir/sun-picker.js" \
   "$project_dir/publish-lan-name.sh" \
   "$project_dir/transfer.py" "$project_dir/scheduled_capture.py" /opt/pi-camera/
+install -m 644 "$project_dir/gallery/__init__.py" \
+  "$project_dir/gallery/names.py" \
+  "$project_dir/gallery/images.py" /opt/pi-camera/gallery/
 install -d -m 755 /opt/pi-camera/sidedoor/web \
   /opt/pi-camera/sidedoor/web/lottie \
   /opt/pi-camera/sidedoor/web/vendor
@@ -105,7 +113,8 @@ for web_file in "$project_dir/sidedoor/web/"*; do
 done
 install -m 644 "$project_dir/sidedoor/web/lottie/"* /opt/pi-camera/sidedoor/web/lottie/
 install -m 644 "$project_dir/sidedoor/web/vendor/"* /opt/pi-camera/sidedoor/web/vendor/
-install -m 644 "$project_dir/sony-pi-camera@.service" /etc/systemd/system/
+install -m 644 "$project_dir/sony-pi-camera@.service" \
+  "$project_dir/sony-pi-camera@.socket" /etc/systemd/system/
 install -m 644 "$project_dir/pi-camera-transfer@.service" /etc/systemd/system/
 install -m 644 "$project_dir/sony-pi-capture@.service" \
   "$project_dir/sony-pi-schedule@.socket" \
@@ -123,6 +132,14 @@ systemctl enable --now "sony-pi-solar-refresh@$SUDO_USER.timer"
 if [ -f /etc/systemd/system/pi-field-notes-camera@.service ]; then
   systemctl disable --now "pi-field-notes-camera@$SUDO_USER.service"
 fi
-systemctl enable "sony-pi-camera@$SUDO_USER.service"
-systemctl restart "sony-pi-camera@$SUDO_USER.service"
+systemctl stop "sony-pi-camera@$SUDO_USER.service"
+systemctl enable "sony-pi-camera@$SUDO_USER.socket"
+systemctl restart "sony-pi-camera@$SUDO_USER.socket"
 systemctl try-restart "pi-camera-transfer@$SUDO_USER.service"
+# This request starts the dashboard, which creates the access key.
+if ! /usr/bin/python3 -I -c \
+  'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8765/", timeout=30)'; then
+  printf 'The camera dashboard did not answer. See: journalctl -u sony-pi-camera@%s\n' \
+    "$SUDO_USER" >&2
+  exit 1
+fi

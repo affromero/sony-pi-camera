@@ -16,6 +16,7 @@ def copy_repo_snapshot(dest: Path) -> None:
         "camera/camera.py",
         "camera/settings.py",
         "camera/sony-pi-camera@.service",
+        "camera/sony-pi-camera@.socket",
         "camera/rust_preview.py",
         "camera/rust-preview/Cargo.toml",
         "camera/schedule.py",

@@ -1,5 +1,10 @@
 """Exercise the settings a camera operator can read and save."""
 
+import getpass
+import json
+import socket
+import subprocess
+import sys
 import tempfile
 import unittest
 from datetime import UTC, datetime, timedelta
@@ -10,6 +15,14 @@ from camera import schedule
 
 ROOT = Path(__file__).resolve().parents[1] / "camera"
 UNIT = "sony-pi-capture@operator.timer"
+# Hands over the open socket the way systemd does.
+LIKE_SYSTEMD = """
+import os, sys
+os.dup2(int(sys.argv[1]), 3)
+from camera import schedule
+schedule.IDLE_SECONDS = 1
+schedule.serve(sys.argv[2])
+"""
 
 
 class ScheduleTest(unittest.TestCase):
@@ -194,6 +207,37 @@ class ScheduleTest(unittest.TestCase):
                 self.assertEqual(schedule.update(UNIT, cleared), cleared)
                 self.assertEqual(schedule.state(UNIT), cleared)
                 self.assertEqual(schedule.update(UNIT, saved), saved)
+
+    def test_service_sleeps_when_idle_and_starts_for_a_waiting_request(self):
+        settings = {"enabled": False, "times": [], "timezone": "UTC"}
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            socket.socket(socket.AF_UNIX) as listener,
+        ):
+            path = str(Path(directory) / "schedule.sock")
+            listener.bind(path)
+            listener.listen()
+            for _ in range(2):
+                with socket.socket(socket.AF_UNIX) as client:
+                    client.settimeout(15)
+                    client.connect(path)
+                    client.sendall(
+                        json.dumps({"preview": settings}).encode() + b"\n"
+                    )
+                    service = subprocess.Popen(
+                        [
+                            *(sys.executable, "-c", LIKE_SYSTEMD),
+                            *(str(listener.fileno()), getpass.getuser()),
+                        ],
+                        cwd=ROOT.parent,
+                        pass_fds=(listener.fileno(),),
+                    )
+                    self.addCleanup(service.wait)
+                    self.addCleanup(service.kill)
+                    with client.makefile("rb") as stream:
+                        answer = json.loads(stream.readline())
+                self.assertEqual(answer["timezone"], "UTC")
+                self.assertEqual(service.wait(timeout=15), 0)
 
     def test_custom_calendars_require_an_administrator(self):
         for value in ("Mon 12:00", "*-*-* 12:30:20 UTC"):

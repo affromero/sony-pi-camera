@@ -20,7 +20,7 @@ from PIL import Image, ImageOps
 
 SCHEDULED_RE = re.compile(
     r"^(?P<date>\d{8})-(?P<time>\d{6})-[0-9a-f]{8}-"
-    r"(?P<kind>scheduled|sunrise|sunset|sun|fixed)(?:-framed)?"
+    r"(?P<kind>scheduled|sunrise|sunset|sun|fixed)(?:-framed(?:-\d+){0,3})?"
     r"\.(?:jpe?g|png|webp)$",
     re.IGNORECASE,
 )

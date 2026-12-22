@@ -19,7 +19,7 @@ cargo build --locked --release --manifest-path camera/rust-preview/Cargo.toml
 sudo sh camera/install.sh
 ```
 
-The installer starts a systemd service under your account. To view its status or troubleshoot a busy USB device, use these commands. Close other software holding the camera before restarting the service.
+The installer sets up a systemd service under your account. The dashboard starts with the first request and stops after a minute without one, which leaves the Pi's memory free. An inactive service is normal while nobody uses it. To view its status or troubleshoot a busy USB device, use these commands. Close other software holding the camera before you reload the dashboard.
 
 ```sh
 systemctl status "sony-pi-camera@$USER"
@@ -179,7 +179,7 @@ The live view requests one JPEG at a time over USB. When you focus, change a set
 - Set the lens to AF and the focus area to Flexible Spot. Tap the live preview to move the focus point and autofocus. A green marker indicates the body reported a lock. The browser shutter uses the current focus. Scheduled captures let the camera focus at the shutter when an autofocus mode is selected.
 - Choose **Select area to magnify** below the live preview, then drag a box around the detail you want to inspect. On a phone you can also tap its center. The camera uses its supported magnification steps. The orange outline on the overview shows the area it actually displays. Choose **Full frame** to select another area or tap to focus.
 - The dashboard polls the battery level, shooting mode and settings, including metering mode, live view display, drive mode, image size, aspect ratio, and color temperature (active when White balance is set to **Choose Color Temperature**). Exposure compensation (physical dial) and APS-C crop are adjustable on the body and displayed read-only in the browser. Aperture choices currently assume the tested Sigma lens.
-- Press the shutter in a magnified view to save that framing as a JPEG in the Pi gallery. The Pi crops the camera's full-resolution JPEG at its native pixel size, so a tighter crop has fewer pixels. Choose a JPEG or RAW + JPEG capture setting for framed shots. At **Full frame**, the shutter downloads the camera files directly.
+- Press the shutter in a magnified view to save that framing as a JPEG in the Pi gallery. The camera's full-resolution JPEG is cropped at its native pixel size, so a tighter crop has fewer pixels. The Pi does this itself unless a [companion host](#companion-host-cache-and-daily-timelapse) takes over. Choose a JPEG or RAW + JPEG capture setting for framed shots. At **Full frame**, the shutter downloads the camera files directly.
 - Existing SD card folders are unavailable over this body's PC Remote connection. The gallery also picks up photos transferred into the same directory.
 - Open a photo to view its full-resolution JPEG frame, or use **Download** to save the untouched camera file. A ribbon on the thumbnail identifies **Sunrise**, **Sunset**, **Sun angle**, or **Fixed time** captures. **Scheduled** marks a timer capture with no single identified rule.
 - Select **Sleep preview** to stop the live feed until you select **Resume preview**.
@@ -307,7 +307,28 @@ If advice fails, the timer logs the error and takes the photo. Select **Require 
 
 ### Companion host cache and daily timelapse
 
-To offload thumbnail generation, photo serving, and video encoding from a Pi Zero 2 W, run the viewer on a faster machine on the same LAN while keeping USB capture and daily timers on the Pi. Forward the Pi's loopback camera API over SSH (`-L 127.0.0.1:8765:127.0.0.1:8765`), sync `~/camera-photos` to a local directory, and run `camera/timelapse.py`:
+To offload cropping, thumbnails, photo serving, and video encoding from a Pi Zero 2 W, run the viewer on a faster machine on the same LAN while keeping USB capture and daily timers on the Pi. Forward the Pi's loopback camera API over SSH (`-L 127.0.0.1:8765:127.0.0.1:8765`).
+
+On the Pi, run `sudo systemctl edit "sony-pi-camera@$USER"` and add these lines. The Pi then saves a magnified photo uncropped and keeps its framing in the file name.
+
+```ini
+[Service]
+Environment=PI_CAMERA_COMPANION=1
+```
+
+On the companion host, run `uv sync --frozen` in a checkout of this project. Then run this script every few minutes. `incoming` is an exact copy of the Pi's folder. `photos` is the gallery with magnified photos cropped. A photo deleted on the Pi disappears from both. Start with two empty folders on the same volume, because anything the Pi does not have is removed from them.
+
+```sh
+#!/bin/sh
+set -eu
+rsync -a --delete --exclude='.*' user@hostname.local:camera-photos/ /path/to/incoming/
+cd /path/to/sony-pi-camera
+.venv/bin/python -m camera.gallery.sync \
+  --incoming /path/to/incoming \
+  --photos /path/to/photos
+```
+
+Then build the cache and the timelapses:
 
 ```sh
 python3 camera/timelapse.py \
@@ -316,7 +337,7 @@ python3 camera/timelapse.py \
   --output /path/to/timelapse
 ```
 
-`camera/timelapse.py` pre-generates EXIF-oriented 480px thumbnails and 2048px display previews, prunes removed files, and atomically overwrites `sunrise.mp4`, `sunset.mp4`, `sun.mp4`, and `all.mp4` along with `manifest.json` so disk usage stays bounded. Point `camera/sidedoor/web/server.mjs` at `CAMERA_UPSTREAM`, `CAMERA_TOKEN_FILE`, `PHOTO_ARCHIVE_DIR`, `PHOTO_CACHE_DIR`, and `TIMELAPSE_DIR` to serve cached thumbnails, fast display previews, untouched original downloads, and the daily timelapse player below the gallery.
+`camera/timelapse.py` pre-generates EXIF-oriented 480px thumbnails and 2048px display previews, prunes removed files, and atomically overwrites `sunrise.mp4`, `sunset.mp4`, `sun.mp4`, and `all.mp4` along with `manifest.json` so disk usage stays bounded. Point `camera/sidedoor/web/server.mjs` at `CAMERA_UPSTREAM`, `CAMERA_TOKEN_FILE`, `PHOTO_ARCHIVE_DIR`, `PHOTO_CACHE_DIR`, and `TIMELAPSE_DIR` to serve cached thumbnails, fast display previews, untouched original downloads, and the daily timelapse player below the gallery. Set `PHOTO_SYNC_COMMAND` to the absolute path of the script above. The viewer then runs it after every photo you take or delete, so the gallery follows within seconds.
 
 To enable the **No traffic** and **Flow** toggles on an Apple Silicon companion host (such as a Mac mini with 24 GB+ unified memory), run the offline vehicle-removal and Photo2Panning LTX-2.3 transition builders in a separate non-blocking job so fast photo syncs never stall:
 
@@ -395,7 +416,7 @@ uv run --frozen python -m unittest discover -s tests -v
 npm test --prefix camera/sidedoor
 ```
 
-The dashboard uses Pillow for cropped JPEGs and `exiftool` for thumbnails. The Pi installer runs services under the OS Python. For local receiver development, `uv sync --frozen --extra ftps` installs pyftpdlib and pyOpenSSL. Update dependencies in `pyproject.toml`, run `uv lock` and commit the updated lockfile.
+The dashboard uses `exiftool` for thumbnails and loads Pillow when it has to crop, resize or display a photo. The Pi installer runs services under the OS Python. For local receiver development, `uv sync --frozen --extra ftps` installs pyftpdlib and pyOpenSSL. Update dependencies in `pyproject.toml`, run `uv lock` and commit the updated lockfile.
 
 The tests start the HTTP service on loopback, use a temporary photo library and simulate the USB device. CI checks the lockfile, imports the optional FTPS receiver and runs the tests on Python 3.11 and 3.13. Test changes to capture, focus or magnification on a connected body before reporting hardware support.
 
