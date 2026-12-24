@@ -329,7 +329,10 @@ export async function createViewer({
     response.setHeader('X-Content-Type-Options', 'nosniff');
     if (lan) response.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
     response.setHeader('Referrer-Policy', 'no-referrer');
-    if (!lan) response.setHeader('Strict-Transport-Security', 'max-age=31536000');
+    if (!lan) {
+      response.setHeader('Strict-Transport-Security', 'max-age=31536000');
+      response.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    }
     response.setHeader('Content-Security-Policy',
       "default-src 'self'; img-src 'self' blob:; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'");
     if (!allowedHosts.has(request.headers.host)) return send(response, 403, { error: 'Forbidden.' });

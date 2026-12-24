@@ -369,6 +369,8 @@ test('keeps viewer invitations read-only and admin AI credentials private', { ti
   assert.doesNotMatch(controls.data.toString(), /popovertarget="admin-menu"/);
   const viewerHome = await get('/');
   assert.equal(viewerHome.status, 200);
+  assert.equal(viewerHome.headers['x-robots-tag'], 'noindex, nofollow');
+  assert.equal((await guestGet('/')).headers['x-robots-tag'], 'noindex, nofollow');
   assert.match(viewerHome.headers['content-security-policy'], /media-src 'self' blob:/);
   assert.equal((await post('/api/schedule/test', {})).status, 401);
   const address = await post('/api/schedule/address', {query:'500 S Columbus Drive'}, owner.cookie);
