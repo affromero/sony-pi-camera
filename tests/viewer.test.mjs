@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
 import { BlockList } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { createViewer, initializeAdmin, initializeFamily } from '../camera/sidedoor/web/server.mjs';
 import { createCamera } from '../camera/sidedoor/web/camera.mjs';
+import { post as submit, signInError } from '../camera/sidedoor/web/request.js';
 import { createRelay } from '../camera/sidedoor/web/relay.mjs';
 
 const origin = 'https://camera.example.test';
@@ -67,7 +68,8 @@ function call(port, path, { method = 'GET', body, cookie, site = origin, host = 
     if (method === 'POST') Object.assign(headers, {
       Origin: site, 'Content-Type': 'application/json', 'Content-Length': payload.length,
     });
-    const outgoing = request({ host: '127.0.0.1', port, path, method, headers }, async (result) => {
+    const endpoint = typeof port === 'string' ? { socketPath: port } : { host: '127.0.0.1', port };
+    const outgoing = request({ ...endpoint, path, method, headers }, async (result) => {
       const chunks = [];
       for await (const chunk of result) chunks.push(chunk);
       const bytes = Buffer.concat(chunks);
@@ -79,6 +81,132 @@ function call(port, path, { method = 'GET', body, cookie, site = origin, host = 
     outgoing.end(payload);
   });
 }
+
+test('password errors show the retry time rounded up without revealing a role', async t => {
+  for (const [value, text] of [
+    ['900', 'Too many attempts. Try again in 15 minutes.'],
+    ['61', 'Too many attempts. Try again in 2 minutes.'],
+    ['60', 'Too many attempts. Try again in 1 minute.'],
+    ['unknown', 'Too many attempts. Try again shortly.'],
+  ]) {
+    const fetch = t.mock.method(globalThis, 'fetch', async () =>
+      Response.json({ error: 'unavailable' }, { status: 429, headers: { 'Retry-After': value } }));
+    try {
+      await assert.rejects(submit('/access/login'), error => signInError(error) === text);
+    } finally {
+      fetch.mock.restore();
+    }
+  }
+  assert.equal(signInError({ status: 401 }), 'Check your camera password.');
+  assert.equal(signInError({ status: 503 }), 'Could not open the viewer.');
+});
+
+async function sharedFixture(t) {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'viewer-')));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const socket = join(directory, 'viewer.sock');
+  const family = 'different family password';
+  await initializeAdmin(directory, password);
+  await initializeFamily(directory, family);
+  const options = { origin, directory, mode: 'shared', camera: {}, cloudflareSocket: socket };
+  const make = async (extra) => {
+    const server = await createViewer({ ...options, ...extra });
+    t.after(() => server.listening ? new Promise(resolve => server.close(resolve)) : undefined);
+    return server;
+  };
+  const open = async (target, extra) => {
+    const server = await make(extra);
+    await new Promise((resolve, reject) => server.once('error', reject).listen(target, resolve));
+    const endpoint = typeof target === 'string' ? target : server.address().port;
+    return (address, value = 'wrong', headers = {}) => call(endpoint, '/access/login', {
+      method: 'POST', body: { password: value, name: 'Camera admin', clientAddress: '192.0.2.78' },
+      extraHeaders: { 'X-Forwarded-For': '198.51.100.1', ...headers,
+        ...(address === undefined ? {} : { 'CF-Connecting-IP': address }) },
+    });
+  };
+  return { directory, socket, family, make, open };
+}
+
+test('one verified network cannot use the entire shared camera password allowance', async t => {
+  const { open, socket, family } = await sharedFixture(t);
+  const login = await open(socket);
+  const first = '192.0.2.1';
+  const second = '198.51.100.5';
+  for (let i = 0; i < 5; i++) assert.equal((await login(first)).status, 401);
+  const locked = await login('::ffff:192.0.2.1', password);
+  assert.equal(locked.status, 429);
+  const delay = Number(locked.headers['retry-after']);
+  assert.ok(Number.isInteger(delay) && delay > 0 && delay <= 900);
+  assert.equal(locked.cookie, undefined);
+  const member = await login(second, family);
+  assert.equal(member.status, 200);
+  assert.equal((await call(socket, '/session', { cookie: member.cookie })).data.role, 'viewer');
+  assert.equal((await call(socket, '/admin-qr.js', { cookie: member.cookie })).status, 403);
+  const admin = await login(second, password);
+  assert.equal(admin.status, 200);
+  assert.equal((await call(socket, '/session', { cookie: admin.cookie })).data.role, 'admin');
+  assert.equal((await login(first, family)).status, 429);
+  for (let i = 0; i < 5; i++) assert.equal((await login(second)).status, 401);
+  assert.equal((await login('203.0.113.11', password)).status, 429);
+  const ceremony = await call(socket, '/access/authentication-options', { method: 'POST', body: {} });
+  assert.equal(ceremony.status, 200);
+  assert.equal(ceremony.data.options.rpId, 'camera.example.test');
+  assert.equal((await call(socket, '/session', { cookie: admin.cookie })).data.role, 'admin');
+});
+
+test('only the direct socket accepts one unambiguous network address', async t => {
+  const { directory, open, socket } = await sharedFixture(t);
+  const tcp = await open({ host: '127.0.0.1', port: 0 });
+  const relay = await open(join(directory, 'relay.sock'));
+  const disabled = await open(join(directory, 'disabled.sock'), { cloudflareSocket: undefined });
+  const login = await open(socket);
+  const ip = '192.0.2.55';
+  for (const send of [tcp, relay, disabled]) assert.equal((await send(ip)).status, 401);
+  for (const value of [undefined, '192.0.2.55:123', 'fe80::1%lo0', [ip, ip]])
+    assert.equal((await login(value)).status, 401);
+  assert.equal((await login(ip, 'wrong', { 'CF-Worker': 'example.test' })).status, 401);
+  const state = JSON.parse(await readFile(join(directory, 'access.json'), 'utf8'));
+  assert.equal(state.failures[0].count, 8);
+  assert.ok(state.failures[0].household.attempts.every(item => item.source === null));
+  assert.equal((await login(ip, password)).status, 200);
+});
+
+test('a shared tunnel refuses ambiguous accounts and unsafe socket paths', async t => {
+  const { directory, socket, make } = await sharedFixture(t);
+  await assert.rejects(make({ mode: 'guest' }), /shared/);
+  await chmod(directory, 0o750);
+  await assert.rejects(make(), /private directory/);
+  await chmod(directory, 0o700);
+  await symlink(directory, join(directory, 'alias'));
+  await assert.rejects(make({ cloudflareSocket: join(directory, 'alias', 's') }), /private directory/);
+  await writeFile(socket, 'preserve');
+  await assert.rejects(make(), /Unexpected file/);
+  assert.equal(await readFile(socket, 'utf8'), 'preserve');
+  await rm(socket);
+  const path = join(directory, 'access.json');
+  const state = JSON.parse(await readFile(path, 'utf8'));
+  const ownerOnly = state.principals.filter(person => person.role === 'owner');
+  await writeFile(path, JSON.stringify({ ...state, principals: ownerOnly }));
+  await assert.rejects(make(), /Configure both passwords/);
+  const admin = await make({ cloudflareSocket: undefined, mode: 'admin' });
+  const port = await listen(admin);
+  assert.equal((await call(port, '/access/login', { method: 'POST', body: { password } })).status, 200);
+  await new Promise(resolve => admin.close(resolve));
+  state.principals.push({ ...state.principals[0], id: 'different-id' });
+  await writeFile(path, JSON.stringify(state));
+  await assert.rejects(make(), /Ambiguous/);
+});
+
+test('two simultaneous tunnel starts leave one private viewer socket', async t => {
+  const { socket, make } = await sharedFixture(t);
+  const { listenOnTunnel } = await import('../camera/sidedoor/web/server.mjs');
+  const servers = await Promise.all([make(), make()]);
+  const results = await Promise.allSettled(servers.map(server => listenOnTunnel(server, socket)));
+  assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
+  assert.match(results.find(r => r.status === 'rejected').reason.message, /already in use/);
+  assert.equal((await stat(socket)).mode & 0o777, 0o600);
+  assert.equal((await call(socket, '/session')).status, 401);
+});
 
 test('serves admins and read-only invitees on the same hostname', { timeout: 8000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'sony-camera-shared-'));
@@ -198,7 +326,8 @@ test('serves admins and read-only invitees on the same hostname', { timeout: 800
   assert.equal((await post('/delete', { name: 'street.jpg' }, viewer.cookie)).status, 403);
   assert.equal((await post('/capture', {}, viewer.cookie)).status, 403);
   assert.equal((await post('/access/issue-invitation', {}, viewer.cookie)).status, 403);
-  for (let attempt = 0; attempt < 10; attempt++) {
+  // The earlier failure still counts after the family member signed in.
+  for (let attempt = 0; attempt < 9; attempt++) {
     assert.equal((await post('/access/login', { password: 'incorrect-camera-password' })).status, 401);
   }
   assert.equal((await post('/access/login', { password })).status, 429);

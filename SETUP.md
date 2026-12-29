@@ -251,6 +251,23 @@ The rear LCD is controlled on the camera. Enable **Monitor Off** under **Camera 
 
 To add a reusable family password, run the viewer's `setup-family` command with the same state directory as the admin setup and supply a separate password on stdin. Restart the viewer afterward. On the shared hostname, enter either password and select **Sign in**. The family password opens the live preview and gallery.
 
+### Direct tunnel for a shared viewer
+
+For a Cloudflare tunnel that connects directly to `guest.sock`, set
+`ADMIN_ORIGIN` and `VIEWER_ORIGIN` to the same HTTPS origin. Configure both
+passwords first. Run the tunnel and viewer as the same user. Use an absolute
+`RUNTIME_DIRECTORY` with mode 0700 and no symlinks. Set `umask 077` and
+`CAMERA_CLOUDFLARE_TUNNEL=1` in the viewer launcher. Let the viewer manage
+the socket. It refuses to replace an active listener or a regular file.
+
+Leave the setting unset with a relay or a second proxy. Only a direct tunnel
+can supply a verified address for the five-attempt network limit. Requests
+with missing or ambiguous addresses still count toward the household's ten
+failed attempts in 15 minutes. A successful sign-in keeps earlier failures
+until they expire. The page shows the wait when the server supplies it.
+
+### Separate family link
+
 For a link that always opens the read-only viewer, set `FAMILY_VIEWER_ORIGIN`
 to a separate HTTPS origin in `/etc/sony-pi-viewer-USER.conf`. Set
 `FAMILY_DASHBOARD_ORIGIN` to the HTTPS dashboard origin to show a **Back to
