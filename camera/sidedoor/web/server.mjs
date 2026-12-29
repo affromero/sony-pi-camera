@@ -1,16 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import { chmod, readFile } from 'node:fs/promises';
+import { once } from 'node:events';
+import { chmod, lstat, readFile, realpath, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { BlockList, isIP, isIPv4 } from 'node:net';
+import { BlockList, createConnection, isIP, isIPv4 } from 'node:net';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   AccessError, AccessService, accessStateSchema, hashPassword, initialAccessState, initializeAccess, isAccessError,
   verifyPassword,
 } from 'thesidedoor-core/access';
 import { accessErrorStatus, cookieValue, createAccessHandler } from 'thesidedoor-core/access/http';
-import { FileStateStore } from 'thesidedoor-core/storage';
+import { FileStateStore, withFileLock } from 'thesidedoor-core/storage';
 import { createAiConfig } from '../ai-config.mjs';
 import { createArchive } from './archive.mjs';
 import { createCamera, photoName } from './camera.mjs';
@@ -144,12 +145,65 @@ export async function initializeFamily(directory, password) {
   });
 }
 
+async function checkTunnelDirectory(socket) {
+  const directory = dirname(socket);
+  const parent = await lstat(directory);
+  if (!isAbsolute(socket) || !parent.isDirectory() || await realpath(directory) !== directory ||
+      parent.uid !== process.getuid() || (parent.mode & 0o777) !== 0o700)
+    throw new Error('Use a private directory for the Cloudflare socket');
+}
+
+async function checkTunnelSocket(socket) {
+  await checkTunnelDirectory(socket);
+  const existing = await lstat(socket).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (!existing) return false;
+  if (!existing.isSocket() || existing.uid !== process.getuid())
+    throw new Error('Unexpected file at the Cloudflare socket path');
+  // Only a refused connection identifies a socket left by a stopped viewer.
+  await new Promise((resolve, reject) => {
+    const probe = createConnection(socket);
+    const busy = () => {
+      probe.destroy();
+      reject(new Error('Cloudflare socket is already in use'));
+    };
+    probe.once('connect', busy).setTimeout(1000, busy);
+    probe.once('error', error => {
+      if (error.code === 'ECONNREFUSED') resolve();
+      else reject(error);
+    });
+  });
+  return true;
+}
+
+// Both processes can pass the first check while they load their settings.
+// Recheck under the same lock through bind so only a stale socket is removed.
+export async function listenOnTunnel(server, socket) {
+  await checkTunnelDirectory(socket);
+  await withFileLock(`${socket}.start`, async () => {
+    if (await checkTunnelSocket(socket)) await rm(socket);
+    await once(server.listen(socket), 'listening');
+    try {
+      await chmod(socket, 0o600);
+    } catch (error) {
+      server.close();
+      throw error;
+    }
+  });
+}
+
 export async function createViewer({
   origin, directory, mode = 'admin', inviteOrigin = origin, camera, lanNetwork, lanAddress, dashboardOrigin,
+  cloudflareSocket,
 }) {
   const lan = mode === 'lan';
   const guest = mode === 'guest' || lan;
   const shared = mode === 'shared';
+  if (cloudflareSocket) {
+    if (!shared) throw new Error('Cloudflare requires a shared viewer origin');
+    await checkTunnelSocket(cloudflareSocket);
+  }
   const publicUrl = new URL(origin);
   if (publicUrl.protocol !== (lan ? 'http:' : 'https:') || publicUrl.origin !== origin ||
       !camera || (lan && !lanNetwork))
@@ -174,30 +228,26 @@ export async function createViewer({
   if (!lan) {
     store = accessStore(directory);
     const state = await store.read();
-    familyEnabled = state.principals.some(({ name, role, passwordHash }) =>
-      name === familyName && role === 'member' && passwordHash);
-    if (state.mode !== 'household' || state.householdPasswordHash ||
-        !state.principals.some(({ role, name }) => role === 'owner' && name === ownerName))
+    const owners = state.principals.filter(({ name, role }) => name === ownerName && role === 'owner');
+    const members = state.principals.filter(({ name, role }) => name === familyName && role === 'member');
+    if (owners.length > 1 || members.length > 1) throw new Error('Ambiguous camera roles');
+    const [owner] = owners;
+    const [member] = members;
+    familyEnabled = Boolean(member?.passwordHash);
+    if (state.mode !== 'household' || state.householdPasswordHash || !owner)
       throw new Error('Initialize the camera admin before starting the viewer');
-    class CameraAccess extends AccessService {
-      async login(name, password, deviceName) {
-        if (!shared || !familyEnabled) return super.login(name, password, deviceName);
-        await this.reserveAttempt(sharedPasswordScope);
-        const owner = (await store.read()).principals.find(({ name, role }) => name === ownerName && role === 'owner');
-        // Sidedoor rechecks the selected principal before issuing a session.
-        const ownerMatches = owner?.passwordHash && await verifyPassword(password, owner.passwordHash);
-        const token = await super.login(ownerMatches ? ownerName : familyName, password, deviceName);
-        await store.transact((current) => {
-          current.failures = current.failures.filter(({ key }) => key !== `rate:${sharedPasswordScope}`);
-        });
-        return token;
-      }
-    }
-    access = new CameraAccess({
+    if (cloudflareSocket && (!owner.passwordHash || !familyEnabled))
+      throw new Error('Configure both passwords before enabling the direct tunnel');
+    access = new AccessService({
       store, sessionTtlMs, householdSessionTtlMs: sessionTtlMs,
       allowPrincipalAccessInHousehold: true, allowHouseholdInvitations: true,
     });
-    sidedoor = createAccessHandler({ access, origin, cookieName, name: 'Sony Live Camera' });
+    sidedoor = createAccessHandler({
+      access, origin, cookieName, name: 'Sony Live Camera',
+      householdPasswordPair: shared && familyEnabled ? {
+        ownerId: owner.id, memberId: member.id, previousAttemptScope: sharedPasswordScope,
+      } : undefined,
+    });
     ai = createAiConfig(directory);
   }
   const previewSettings = directory ? new FileStateStore({
@@ -209,6 +259,15 @@ export async function createViewer({
     },
   }) : { read: async () => ({ idleSeconds: 15 }) };
   let checkingPassword = false;
+
+  function clientAddress(incoming) {
+    if (!cloudflareSocket || server.address() !== cloudflareSocket) return;
+    const headers = incoming.headersDistinct;
+    const values = headers['cf-connecting-ip'];
+    if (headers['cf-worker'] || values?.length !== 1) return;
+    const address = values[0];
+    if (!address.includes('%') && isIP(address)) return address;
+  }
 
   function browserRequest(request, body) {
     const headers = new Headers();
@@ -270,7 +329,10 @@ export async function createViewer({
     let body;
     if (request.method === 'POST') {
       body = await readJson(request, passkeyAction ? 64_000 : 8192);
-      if (action === 'login') body = { name: guest ? familyName : ownerName, password: body.password };
+      if (action === 'login') {
+        body = shared && familyEnabled ? { password: body.password } :
+          { name: guest ? familyName : ownerName, password: body.password };
+      }
       if (action === 'issue-invitation') body = { uses: 1 };
       if (action === 'redeem-invitation') body = { code: body.code };
     }
@@ -294,7 +356,12 @@ export async function createViewer({
         if (family?.passwordHash && await verifyPassword(body.password, family.passwordHash))
           return send(response, 400, { error: 'Choose a password different from the family password.' });
       }
-      const result = await sidedoor(browserRequest(request, body), action);
+      const address = action === 'login' ? clientAddress(request) : undefined;
+      const result = await sidedoor(browserRequest(request, body), action, address);
+      if (action === 'login' && result.status === 429) {
+        const seconds = Number(result.headers.get('Retry-After'));
+        if (Number.isInteger(seconds) && seconds > 0) response.setHeader('Retry-After', seconds);
+      }
       if (action === 'authenticate-passkey' && result.ok) {
         const { principal } = await result.clone().json();
         const allowed = principal?.role === 'owner' && !guest ||
@@ -639,14 +706,20 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const shared = Boolean(viewerOrigin && adminOrigin === viewerOrigin);
     if (familyOrigin && [adminOrigin, viewerOrigin].includes(familyOrigin))
       throw new Error('The family-only viewer needs a separate origin');
+    const direct = process.env.CAMERA_CLOUDFLARE_TUNNEL === '1';
+    if (direct && !shared) throw new Error('Cloudflare requires a shared viewer origin');
     if (adminOrigin && !shared) {
       const admin = await createViewer({ ...options, origin: adminOrigin, inviteOrigin: viewerOrigin ?? adminOrigin });
       admin.listen(join(process.env.RUNTIME_DIRECTORY, 'admin.sock'));
     }
     if (viewerOrigin) {
-      const broker = await createViewer({ ...options, origin: viewerOrigin, mode: shared ? 'shared' : 'guest' });
       const brokerPath = join(process.env.RUNTIME_DIRECTORY, 'guest.sock');
-      broker.listen(brokerPath, async () => { await chmod(brokerPath, 0o660); });
+      const broker = await createViewer({
+        ...options, origin: viewerOrigin, mode: shared ? 'shared' : 'guest',
+        cloudflareSocket: direct ? brokerPath : undefined,
+      });
+      if (direct) await listenOnTunnel(broker, brokerPath);
+      else broker.listen(brokerPath, async () => { await chmod(brokerPath, 0o660); });
     }
     if (familyOrigin) {
       const family = await createViewer({

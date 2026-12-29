@@ -39,6 +39,8 @@ Keep the lens and image quality of a dedicated camera while a Raspberry Pi handl
 
 The Raspberry Pi controls the Sony camera over USB and stores photos locally (including optional FTPS uploads). The owner uses the browser dashboard to adjust settings, manage sun-angle or fixed schedules, or take a photo. Family viewers reach the live preview, gallery, and daily timelapses through the Sidedoor viewer and read-only HTTPS relay, which can also run on a companion host alongside the photo cache and timelapse builder.
 
+On a shared sign-in page, the two passwords share a limit of ten failed tries in 15 minutes. A [direct tunnel](SETUP.md#direct-tunnel-for-a-shared-viewer) can limit each verified network to five. Passkeys remain available.
+
 The admin can see who is watching the live preview, including local Wi-Fi streams (optionally advertised via Avahi), with an approximate country map for public viewers.
 
 Scheduled captures run on the Pi even when any separate compute or companion host is offline. A daily solar refresh timer updates the schedule service offline from GPS coordinates, and when AI advice is enabled the capture timer can ask a vision model before taking a shot.

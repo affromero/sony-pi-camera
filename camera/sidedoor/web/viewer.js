@@ -1,5 +1,5 @@
 import { mountLottieToggle } from './lottie-controls.js';
-import { post } from './request.js';
+import { post, signInError } from './request.js';
 import { filterAndSortPhotos } from './photo-filter.js';
 import { mountTimelapse } from './timelapse.js';
 
@@ -1805,8 +1805,7 @@ unlock.addEventListener('submit', async (event) => {
       byId('save-passkey').focus();
     } else await enter();
   } catch (error) {
-    status.textContent = error.status === 401 ? 'Check your camera password.' :
-      error.status === 429 ? 'Too many attempts. Try again later.' : 'Could not open the viewer.';
+    status.textContent = signInError(error);
   } finally {
     passwordSubmit.disabled = passkeyButton.disabled = false;
   }

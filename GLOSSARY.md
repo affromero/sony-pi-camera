@@ -19,4 +19,5 @@
 | PC Remote | Sony's USB mode for tethered shooting. On the tested α7 III, it provides capture and control while existing card folders are unavailable to the Pi. [Sony help guide](https://helpguide.sony.net/ilc/1720/v1/en/contents/TP0001629775.html) |
 | Pi photo library | The files under `~/camera-photos`. The gallery shows copies captured or transferred to the Pi. |
 | SSH tunnel | A port forward that lets a browser reach the Pi's loopback camera service through an authenticated SSH connection. [Dashboard setup](SETUP.md#open-the-dashboard) |
+| Verified network | A public IPv4 address or IPv6 network prefix supplied by a direct, trusted tunnel. People on the same Wi-Fi can share a password retry limit. |
 | Viewer invitation | A single-use link issued by the camera admin. Redeeming it starts a browser session for preview and downloads. [Viewer setup](SETUP.md#share-the-live-camera) |
