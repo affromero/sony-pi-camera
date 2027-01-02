@@ -201,9 +201,13 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
   let requestSeq = 0;
   let blobAbort = null;
   let downloadingVersion = '';
+  let preparingVersion = '';
+  let activeMediaUrl = '';
+  let activeSourceKind = '';
+  let blobPlaybackDisabled = false;
   let pendingAutoPlay = false;
   const blobCache = new Map();
-  const MAX_BLOB_BYTES = 256_000_000;
+  const MAX_BLOB_BYTES = 96_000_000;
 
   const modeLottie = mountLottieToggle(modeLottieEl, { src: '/lottie/toggle-switch-indigo.json', initialOn: false });
   const trafficLottie = mountLottieToggle(trafficLottieEl, { src: '/lottie/toggle-switch-emerald.json', initialOn: false });
@@ -259,6 +263,7 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     blobAbort?.abort();
     blobAbort = null;
     downloadingVersion = '';
+    preparingVersion = '';
   }
 
   function clearBlobCache() {
@@ -583,12 +588,79 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
 
   function canStreamBlob(mediaBytes) {
     return (
+      !blobPlaybackDisabled &&
       typeof URL !== 'undefined' &&
       typeof URL.createObjectURL === 'function' &&
       typeof AbortController !== 'undefined' &&
       typeof Blob !== 'undefined' &&
       (!mediaBytes || mediaBytes <= MAX_BLOB_BYTES)
     );
+  }
+
+  function formatPlayError(error) {
+    const mediaCode = video.error?.code;
+    if (error?.name === 'NotSupportedError' || mediaCode === 3 || mediaCode === 4) {
+      return 'Could not start playback (unsupported video format on this browser). Try Flow mode or Download MP4.';
+    }
+    if (error?.name === 'NotAllowedError') {
+      return 'Playback was blocked by the browser. Click Play again.';
+    }
+    return 'Could not start playback. Try again.';
+  }
+
+  function fallbackToDirectStream({ autoPlay = false, playNow = false } = {}) {
+    if (!activeMediaUrl || activeSourceKind !== 'blob') return false;
+    const cached = blobCache.get(loadedVersion);
+    if (cached) {
+      blobCache.delete(loadedVersion);
+      if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(cached);
+      }
+    }
+    blobPlaybackDisabled = true;
+    activeSourceKind = 'direct';
+    preparingVersion = loadedVersion;
+    pendingAutoPlay = Boolean(autoPlay && !playNow);
+    status.textContent = '';
+    const stream = activeStream();
+    clearPoster();
+    setLoading(loadingLabel(stream, {
+      suffix: pendingAutoPlay ? 'will play when ready' : '',
+    }));
+    video.src = activeMediaUrl;
+    video.load();
+    renderMeta(stream);
+    applySpeed();
+    updatePlayButton();
+    if (playNow) {
+      void attemptPlay({ allowBlobFallback: false });
+    }
+    return true;
+  }
+
+  function attemptPlay({ allowBlobFallback = true } = {}) {
+    status.textContent = '';
+    applySpeed();
+    return Promise.resolve(video.play()).catch((error) => {
+      if (
+        error?.name === 'AbortError' &&
+        (downloadingVersion === loadedVersion || preparingVersion === loadedVersion)
+      ) {
+        pendingAutoPlay = true;
+        return;
+      }
+      if (
+        allowBlobFallback &&
+        activeSourceKind === 'blob' &&
+        error?.name !== 'NotAllowedError' &&
+        fallbackToDirectStream({ autoPlay: true, playNow: true })
+      ) {
+        return;
+      }
+      pendingAutoPlay = false;
+      setLoading('');
+      status.textContent = formatPlayError(error);
+    });
   }
 
   async function downloadStreamWithProgress(stream, media, version, mediaUrl) {
@@ -667,7 +739,14 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
 
       if (blobAbort === controller) blobAbort = null;
       downloadingVersion = '';
-      setLoading(`Preparing ${variantName(stream)} · 100%`, 100);
+      activeSourceKind = 'blob';
+      preparingVersion = version;
+      setLoading(
+        pendingAutoPlay
+          ? `Preparing ${variantName(stream)} · 100% · will play when ready`
+          : `Preparing ${variantName(stream)} · 100%`,
+        100,
+      );
       video.src = blobUrl;
       video.load();
       renderMeta(stream);
@@ -677,8 +756,12 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
       if (controller.signal.aborted || version !== loadedVersion) return;
       if (blobAbort === controller) blobAbort = null;
       downloadingVersion = '';
+      activeSourceKind = 'direct';
+      preparingVersion = version;
       // Fallback to direct video streaming if fetch streaming fails.
-      setLoading(loadingLabel(stream));
+      setLoading(loadingLabel(stream, {
+        suffix: pendingAutoPlay ? 'will play when ready' : '',
+      }));
       video.src = mediaUrl;
       video.load();
     } finally {
@@ -718,7 +801,9 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     const cacheBust = media.fingerprint ? `?v=${encodeURIComponent(media.fingerprint.slice(0, 12))}` : '';
     const variantPath = media.variant === 'raw' ? '' : `/${media.variant}`;
     const mediaUrl = `/timelapse/${stream.id}${variantPath}${cacheBust}`;
-    const cachedBlobUrl = blobCache.get(version);
+    activeMediaUrl = mediaUrl;
+    activeSourceKind = '';
+    const cachedBlobUrl = blobPlaybackDisabled ? null : blobCache.get(version);
     const hasExistingVideo = Boolean(video.getAttribute('src'));
     video.pause();
     if (!hasExistingVideo && !media.isClean && stream.poster && targetInitial === 0) {
@@ -731,6 +816,8 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     if (cachedBlobUrl) {
       clearPoster();
       setLoading('');
+      activeSourceKind = 'blob';
+      preparingVersion = version;
       video.src = cachedBlobUrl;
       video.load();
       renderMeta(stream);
@@ -750,6 +837,8 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     }
 
     clearPoster();
+    activeSourceKind = 'direct';
+    preparingVersion = version;
     setLoading(loadingLabel(stream));
     video.src = mediaUrl;
     video.load();
@@ -759,7 +848,7 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     updateReadout(targetInitial);
     if (shouldResume) {
       pendingAutoPlay = false;
-      void video.play().catch(() => {});
+      void attemptPlay({ allowBlobFallback: false });
     }
   }
 
@@ -875,12 +964,28 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
       }), loadingProgress.hidden ? null : pct);
       return;
     }
+    if (activeSourceKind === 'blob' && video.error) {
+      fallbackToDirectStream({ autoPlay: true, playNow: true });
+      return;
+    }
+    if (
+      activeSourceKind === 'blob' &&
+      preparingVersion &&
+      preparingVersion === loadedVersion &&
+      video.readyState < 2 &&
+      !video.error
+    ) {
+      pendingAutoPlay = !pendingAutoPlay;
+      setLoading(
+        pendingAutoPlay
+          ? `Preparing ${variantName(stream)} · 100% · will play when ready`
+          : `Preparing ${variantName(stream)} · 100%`,
+        100,
+      );
+      return;
+    }
     if (video.paused) {
-      applySpeed();
-      void video.play().catch(() => {
-        setLoading('');
-        status.textContent = 'Could not start playback. Try again.';
-      });
+      void attemptPlay();
     } else {
       pendingAutoPlay = false;
       video.pause();
@@ -925,20 +1030,27 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
   });
   function finishReadyLoad() {
     clearPoster();
-    if (!downloadingVersion) setLoading('');
+    if (!downloadingVersion) {
+      preparingVersion = '';
+      setLoading('');
+    }
     renderMeta(activeStream());
     updateReadout();
     if (!downloadingVersion && pendingAutoPlay && video.paused) {
       pendingAutoPlay = false;
-      applySpeed();
-      void video.play().catch(() => {});
+      void attemptPlay();
     }
   }
 
   video.addEventListener('loadeddata', finishReadyLoad);
   video.addEventListener('canplay', finishReadyLoad);
   video.addEventListener('playing', () => {
-    if (!downloadingVersion) setLoading('');
+    pendingAutoPlay = false;
+    if (!downloadingVersion) {
+      preparingVersion = '';
+      setLoading('');
+      status.textContent = '';
+    }
   });
   video.addEventListener('waiting', () => {
     if (!video.paused && !downloadingVersion) setLoading('Buffering…');
@@ -971,9 +1083,15 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     updateReadout();
   });
   video.addEventListener('error', () => {
+    if (activeSourceKind === 'blob' && fallbackToDirectStream({ autoPlay: pendingAutoPlay })) {
+      return;
+    }
+    preparingVersion = '';
     setLoading('');
     if (video.getAttribute('src')) {
-      status.textContent = 'Timelapse video is unavailable right now.';
+      status.textContent = video.error?.code === 3 || video.error?.code === 4
+        ? 'Timelapse video format is unsupported on this browser. Try Flow mode or Download MP4.'
+        : 'Timelapse video is unavailable right now.';
     }
   });
 
@@ -1044,6 +1162,9 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     activeMode = 'raw';
     noTraffic = false;
     loadedVersion = '';
+    preparingVersion = '';
+    activeMediaUrl = '';
+    activeSourceKind = '';
     scrubbing = false;
     pendingSeekFrame = null;
     seekingFrame = null;
