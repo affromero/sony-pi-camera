@@ -842,3 +842,147 @@ test('timelapse Lottie switches toggle variants and animate play, loop, and redu
   assert.equal(trafficAnim.segments.length, segCountBefore);
   assert.equal(trafficAnim.stops.at(-1), 0);
 });
+
+test('large streams above blob limit stream directly over HTTP without full-file JS preload', async (t) => {
+  const fetchUrls = [];
+  const previousDocument = globalThis.document;
+  const previousFetch = globalThis.fetch;
+  const previousCreateObjectURL = globalThis.URL.createObjectURL;
+  const manifest = {
+    updatedAt: 1798898213,
+    streams: [
+      {
+        ...SAMPLE_MANIFEST.streams[2],
+        bytes: 152_818_220,
+      },
+    ],
+  };
+
+  globalThis.URL.createObjectURL = () => {
+    throw new Error('should not allocate a blob URL for >96 MB streams');
+  };
+  globalThis.document = { createElement: (tag) => new FakeElement(tag) };
+  globalThis.fetch = async (url) => {
+    fetchUrls.push(url);
+    return { ok: true, status: 200, json: async () => manifest };
+  };
+  t.after(() => {
+    globalThis.document = previousDocument;
+    globalThis.fetch = previousFetch;
+    globalThis.URL.createObjectURL = previousCreateObjectURL;
+  });
+
+  const section = new FakeElement('section');
+  const player = mountTimelapse(section);
+  await player.refresh();
+
+  const video = section.querySelector('video');
+  assert.deepEqual(fetchUrls, ['/timelapse']);
+  assert.equal(video.src, '/timelapse/all?v=cccccccccccc');
+});
+
+test('clicking Play during Preparing queues playback, and blob failures fall back to direct HTTP streaming', async (t) => {
+  const revokedUrls = [];
+  const fetchUrls = [];
+  const previousDocument = globalThis.document;
+  const previousFetch = globalThis.fetch;
+  const previousCreateObjectURL = globalThis.URL.createObjectURL;
+  const previousRevokeObjectURL = globalThis.URL.revokeObjectURL;
+  const manifest = {
+    updatedAt: 1798898213,
+    streams: [
+      SAMPLE_MANIFEST.streams[0],
+      SAMPLE_MANIFEST.streams[1],
+    ],
+  };
+
+  let createdCount = 0;
+  globalThis.URL.createObjectURL = () => `blob:test/${++createdCount}`;
+  globalThis.URL.revokeObjectURL = (url) => { revokedUrls.push(url); };
+  globalThis.document = { createElement: (tag) => new FakeElement(tag) };
+  globalThis.fetch = async (url) => {
+    fetchUrls.push(url);
+    if (url === '/timelapse') {
+      return { ok: true, status: 200, json: async () => manifest };
+    }
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: (k) => (k === 'content-length' ? '128' : 'video/mp4') },
+      blob: async () => new Blob([new Uint8Array(128)], { type: 'video/mp4' }),
+    };
+  };
+  t.after(() => {
+    globalThis.document = previousDocument;
+    globalThis.fetch = previousFetch;
+    globalThis.URL.createObjectURL = previousCreateObjectURL;
+    globalThis.URL.revokeObjectURL = previousRevokeObjectURL;
+  });
+
+  const section = new FakeElement('section');
+  const player = mountTimelapse(section);
+  await player.refresh();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  const video = section.querySelector('video');
+  const playButton = section.querySelector('.timelapse-play');
+  const loadingText = section.querySelector('.timelapse-loading-text');
+  const status = section.querySelector('.timelapse-status');
+
+  // While blob video is still Preparing (readyState 0), Play queues instead of calling video.play() early.
+  assert.equal(video.src, 'blob:test/1');
+  assert.equal(video.readyState, 0);
+  playButton.onclick();
+  assert.equal(video.playCalls, 0);
+  assert.match(loadingText.textContent, /will play when ready/);
+
+  // Simulate Safari rejecting blob playback with NotSupportedError once play is attempted.
+  const originalPlay = video.play.bind(video);
+  video.play = function () {
+    if (this.src.startsWith('blob:')) {
+      this.playCalls++;
+      const err = new Error('The operation is not supported.');
+      err.name = 'NotSupportedError';
+      return Promise.reject(err);
+    }
+    return originalPlay();
+  };
+
+  video.readyState = 4;
+  video.dispatch('loadeddata');
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  // Automatically revoked the failing blob, fell back to direct HTTP Range URL, and started playback.
+  assert.deepEqual(revokedUrls, ['blob:test/1']);
+  assert.equal(video.src, '/timelapse/sunset?v=bbbbbbbbbbbb');
+  assert.equal(video.paused, false);
+  assert.equal(status.textContent, '');
+
+  // Subsequent stream switches in this session skip blob preload and stream directly over HTTP.
+  const fetchesBeforeSwitch = fetchUrls.length;
+  const sunriseTab = section.querySelectorAll('.timelapse-tab').find((b) => b.dataset.stream === 'sunrise');
+  sunriseTab.onclick();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(video.src, '/timelapse/sunrise?v=aaaaaaaaaaaa');
+  assert.equal(fetchUrls.length, fetchesBeforeSwitch);
+});
+
+test('direct stream NotSupportedError explains unsupported format and suggests Flow or Download MP4', async (t) => {
+  const { section, player } = setupEnvironment(t, SAMPLE_MANIFEST);
+  await player.refresh();
+
+  const video = section.querySelector('video');
+  const playButton = section.querySelector('.timelapse-play');
+  const status = section.querySelector('.timelapse-status');
+  video.readyState = 4;
+  video.play = () => {
+    const err = new Error('The operation is not supported.');
+    err.name = 'NotSupportedError';
+    return Promise.reject(err);
+  };
+
+  playButton.onclick();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.match(status.textContent, /unsupported video format/i);
+  assert.match(status.textContent, /Flow mode or Download MP4/);
+});
