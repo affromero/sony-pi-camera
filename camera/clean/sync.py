@@ -38,6 +38,7 @@ from camera.timelapse import (
     load_existing_manifest,
     scan_photos,
     stream_frames,
+    web_playback_dimensions,
     write_manifest,
 )
 
@@ -448,6 +449,48 @@ def _ensure_clean_photos(
     return clean_paths, cleaned, cached, failed
 
 
+def _ensure_clean_web_video(
+    stream_id: str,
+    frame_files: list[Path],
+    dims: tuple[int, int],
+    config: CleanSyncConfig,
+    *,
+    rebuild: bool,
+) -> None:
+    target_web_mp4 = config.output_dir / f"{stream_id}-clean-web.mp4"
+    web_dims = web_playback_dimensions(dims[0], dims[1])
+    if web_dims is None:
+        target_web_mp4.unlink(missing_ok=True)
+        return
+    if not rebuild and _is_file_nonempty(target_web_mp4):
+        return
+    try:
+        encode_video(
+            frame_files,
+            target_web_mp4,
+            fps=config.fps,
+            width=web_dims[0],
+            height=web_dims[1],
+            crf=config.crf,
+            ffmpeg_bin=config.ffmpeg_bin,
+            web_safe=True,
+        )
+    except (OSError, RuntimeError, ValueError) as exc:
+        sys.stderr.write(
+            f"Clean web timelapse encode failed for {stream_id}: {exc}\n"
+        )
+
+
+def _remove_clean_stream(output_dir: Path, stream_id: str) -> bool:
+    removed = False
+    for suffix in ("-clean.mp4", "-clean-web.mp4"):
+        path = output_dir / f"{stream_id}{suffix}"
+        if path.exists():
+            path.unlink(missing_ok=True)
+            removed = True
+    return removed
+
+
 def sync_clean_timelapses(
     config: CleanSyncConfig,
     *,
@@ -506,9 +549,9 @@ def sync_clean_timelapses(
         ]
         target_mp4 = config.output_dir / f"{stream_id}-clean.mp4"
         if len(frames) < MIN_STREAM_PHOTOS:
-            if target_mp4.exists():
-                target_mp4.unlink(missing_ok=True)
-                changed = True
+            changed = (
+                _remove_clean_stream(config.output_dir, stream_id) or changed
+            )
             continue
         frame_files = [clean_paths[frame.rel_posix] for frame in frames]
         dims = _resolve_clean_dims(frame_files, config.width, config.height)
@@ -521,6 +564,9 @@ def sync_clean_timelapses(
             and previous.get("fingerprint") == fingerprint
             and _is_file_nonempty(target_mp4)
         ):
+            _ensure_clean_web_video(
+                stream_id, frame_files, dims, config, rebuild=False
+            )
             streams_out.append(previous)
             streams_skipped += 1
             continue
@@ -533,6 +579,9 @@ def sync_clean_timelapses(
                 height=dims[1],
                 crf=config.crf,
                 ffmpeg_bin=config.ffmpeg_bin,
+            )
+            _ensure_clean_web_video(
+                stream_id, frame_files, dims, config, rebuild=True
             )
             timestamps = [frame.mtime_ns // 1_000_000_000 for frame in frames]
             streams_out.append(

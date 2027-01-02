@@ -461,6 +461,17 @@ export function createArchive({
     }
   }
 
+  async function webPlaybackSize(relativeName) {
+    const webPath = await resolveSafeFile(timelapseDir, relativeName);
+    if (!webPath) return null;
+    try {
+      const info = await lstat(webPath);
+      return info.isFile() && info.size > 0 ? info.size : null;
+    } catch {
+      return null;
+    }
+  }
+
   async function loadVariantStreams(manifestFile, mp4Suffix, { isFlow = false } = {}) {
     const byId = new Map();
     if (!timelapseDir) return byId;
@@ -477,13 +488,14 @@ export function createArchive({
       if (!item || !TIMELAPSE_IDS.has(item.id)) continue;
       const variantPath = await resolveSafeFile(timelapseDir, `${item.id}${mp4Suffix}.mp4`);
       if (!variantPath) continue;
+      const webBytes = isFlow ? null : await webPlaybackSize(`${item.id}${mp4Suffix}-web.mp4`);
       const base = {
         frames: Number.isInteger(item.frames) ? item.frames : 0,
         fps: Number.isFinite(item.fps) && item.fps > 0 ? item.fps : (isFlow ? 24 : 4),
         width: Number.isInteger(item.width) && item.width > 0 ? item.width : null,
         height: Number.isInteger(item.height) && item.height > 0 ? item.height : null,
         duration: Number.isFinite(item.duration) ? item.duration : 0,
-        bytes: Number.isInteger(item.bytes) ? item.bytes : 0,
+        bytes: webBytes ?? (Number.isInteger(item.bytes) ? item.bytes : 0),
         from: Number.isInteger(item.from) ? item.from : null,
         to: Number.isInteger(item.to) ? item.to : null,
         timestamps: Array.isArray(item.timestamps)
@@ -524,6 +536,7 @@ export function createArchive({
       if (!item || !TIMELAPSE_IDS.has(item.id)) continue;
       const videoPath = await resolveSafeFile(timelapseDir, `${item.id}.mp4`);
       if (!videoPath) continue;
+      const webBytes = await webPlaybackSize(`${item.id}-web.mp4`);
       const posterPath = await resolveSafeFile(timelapseDir, `${item.id}.jpg`);
       const clean = cleanById.get(item.id) ?? null;
       const flow = flowById.get(item.id) ?? null;
@@ -536,7 +549,7 @@ export function createArchive({
         width: Number.isInteger(item.width) && item.width > 0 ? item.width : null,
         height: Number.isInteger(item.height) && item.height > 0 ? item.height : null,
         duration: Number.isFinite(item.duration) ? item.duration : 0,
-        bytes: Number.isInteger(item.bytes) ? item.bytes : 0,
+        bytes: webBytes ?? (Number.isInteger(item.bytes) ? item.bytes : 0),
         from: Number.isInteger(item.from) ? item.from : null,
         to: Number.isInteger(item.to) ? item.to : null,
         timestamps: Array.isArray(item.timestamps)
@@ -594,7 +607,10 @@ export function createArchive({
     if (!Object.hasOwn(suffixMap, variant)) return 400;
     const isFlow = variant === 'flow' || variant === 'flow-clean';
     const variantSuffix = suffixMap[variant];
-    const videoPath = await resolveSafeFile(timelapseDir, `${id}${variantSuffix}.mp4`);
+    const webPath = !attachment && !isFlow
+      ? await resolveSafeFile(timelapseDir, `${id}${variantSuffix}-web.mp4`)
+      : null;
+    const videoPath = webPath ?? await resolveSafeFile(timelapseDir, `${id}${variantSuffix}.mp4`);
     if (!videoPath) return 404;
     const fpsKey = fps === null || fps === undefined || fps === '' ? null : String(fps);
     if (isFlow && fpsKey !== null) return 400;

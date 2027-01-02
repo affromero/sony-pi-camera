@@ -36,6 +36,8 @@ THUMB_QUALITY = 74
 THUMB_SPEC = f"{THUMB_MAX_DIM}x{THUMB_QUALITY}"
 DISPLAY_MAX_DIM = 2048
 DISPLAY_QUALITY = 86
+WEB_PLAYBACK_MAX_DIM = 2048
+WEB_PLAYBACK_H264_LEVEL = "5.0"
 POSTER_MAX_DIM = 1280
 POSTER_QUALITY = 84
 MANIFEST_VERSION = 3
@@ -252,6 +254,27 @@ def concat_escape(path: Path) -> str:
     return str(path).replace("'", "'\\''")
 
 
+def web_playback_dimensions(
+    width: int, height: int, max_dim: int = WEB_PLAYBACK_MAX_DIM
+) -> tuple[int, int] | None:
+    """Return even browser-safe playback dimensions if source exceeds cap."""
+    if max(width, height) <= max_dim:
+        return None
+    scale = max_dim / max(width, height)
+    web_w = max(2, int(round(width * scale / 2)) * 2)
+    web_h = max(2, int(round(height * scale / 2)) * 2)
+    return (web_w, web_h)
+
+
+def _web_safe_vf(width: int, height: int) -> str:
+    return (
+        f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+        f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,"
+        "format=rgb24,scale=out_color_matrix=bt709:out_range=tv,"
+        "format=yuv420p"
+    )
+
+
 def encode_video(
     frame_paths: list[Path],
     target_mp4: Path,
@@ -261,6 +284,7 @@ def encode_video(
     height: int,
     crf: int,
     ffmpeg_bin: str,
+    web_safe: bool = False,
 ) -> None:
     if not frame_paths:
         raise ValueError("Cannot encode an empty timelapse.")
@@ -283,8 +307,12 @@ def encode_video(
             target_mp4.parent / f".tmp-{target_mp4.stem}-{os.getpid()}.mp4"
         )
         vf = (
-            f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
-            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1"
+            _web_safe_vf(width, height)
+            if web_safe
+            else (
+                f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+                f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1"
+            )
         )
         cmd = [
             ffmpeg_bin,
@@ -305,29 +333,50 @@ def encode_video(
             str(ENCODER_THREADS),
             "-pix_fmt",
             "yuv420p",
-            "-crf",
-            str(crf),
-            "-preset",
-            "medium",
-            "-g",
-            "1",
-            "-bf",
-            "0",
-            "-frames:v",
-            str(len(frame_paths)),
-            "-fps_mode",
-            "cfr",
-            "-r",
-            str(fps),
-            "-video_track_timescale",
-            "60000",
-            "-movflags",
-            "+faststart",
-            "-an",
-            "-f",
-            "mp4",
-            str(tmp_mp4),
         ]
+        if web_safe:
+            cmd.extend(
+                [
+                    "-profile:v",
+                    "high",
+                    "-level:v",
+                    WEB_PLAYBACK_H264_LEVEL,
+                    "-color_range",
+                    "tv",
+                    "-colorspace",
+                    "bt709",
+                    "-color_primaries",
+                    "bt709",
+                    "-color_trc",
+                    "bt709",
+                ]
+            )
+        cmd.extend(
+            [
+                "-crf",
+                str(crf),
+                "-preset",
+                "medium",
+                "-g",
+                "1",
+                "-bf",
+                "0",
+                "-frames:v",
+                str(len(frame_paths)),
+                "-fps_mode",
+                "cfr",
+                "-r",
+                str(fps),
+                "-video_track_timescale",
+                "60000",
+                "-movflags",
+                "+faststart",
+                "-an",
+                "-f",
+                "mp4",
+                str(tmp_mp4),
+            ]
+        )
         try:
             result = subprocess.run(
                 cmd, capture_output=True, text=True, check=False, timeout=600
@@ -341,6 +390,84 @@ def encode_video(
             tmp_mp4.replace(target_mp4)
         finally:
             tmp_mp4.unlink(missing_ok=True)
+
+
+def transcode_web_playback(
+    source_mp4: Path,
+    target_web_mp4: Path,
+    *,
+    fps: int,
+    width: int,
+    height: int,
+    crf: int = 20,
+    ffmpeg_bin: str = "ffmpeg",
+) -> None:
+    """Transcode a full-res MP4 into a browser-safe H.264 playback copy."""
+    target_web_mp4.parent.mkdir(parents=True, exist_ok=True)
+    tmp_mp4 = (
+        target_web_mp4.parent / f".tmp-{target_web_mp4.stem}-{os.getpid()}.mp4"
+    )
+    cmd = [
+        ffmpeg_bin,
+        "-y",
+        "-v",
+        "error",
+        "-i",
+        str(source_mp4),
+        "-vf",
+        _web_safe_vf(width, height),
+        "-c:v",
+        "libx264",
+        "-profile:v",
+        "high",
+        "-level:v",
+        WEB_PLAYBACK_H264_LEVEL,
+        "-threads",
+        str(ENCODER_THREADS),
+        "-pix_fmt",
+        "yuv420p",
+        "-color_range",
+        "tv",
+        "-colorspace",
+        "bt709",
+        "-color_primaries",
+        "bt709",
+        "-color_trc",
+        "bt709",
+        "-crf",
+        str(crf),
+        "-preset",
+        "medium",
+        "-g",
+        "1",
+        "-bf",
+        "0",
+        "-fps_mode",
+        "cfr",
+        "-r",
+        str(fps),
+        "-video_track_timescale",
+        "60000",
+        "-movflags",
+        "+faststart",
+        "-an",
+        "-f",
+        "mp4",
+        str(tmp_mp4),
+    ]
+    try:
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, check=False, timeout=600
+        )
+        if result.returncode != 0:
+            message = (result.stderr or result.stdout).strip()
+            raise RuntimeError(
+                f"ffmpeg failed ({result.returncode}): {message}"
+            )
+        os.chmod(tmp_mp4, 0o644)
+        tmp_mp4.replace(target_web_mp4)
+    finally:
+        tmp_mp4.unlink(missing_ok=True)
 
 
 def load_existing_manifest(manifest_path: Path) -> dict[str, dict[str, Any]]:
@@ -469,17 +596,24 @@ def build_timelapses(
         for stream_id, label in STREAM_DEFS:
             frames = stream_frames(records, stream_id)
             target_mp4 = output_dir / f"{stream_id}.mp4"
+            target_web_mp4 = output_dir / f"{stream_id}-web.mp4"
             target_poster = output_dir / f"{stream_id}.jpg"
             if len(frames) < 2:
-                if target_mp4.exists() or target_poster.exists():
+                if (
+                    target_mp4.exists()
+                    or target_web_mp4.exists()
+                    or target_poster.exists()
+                ):
                     changed = True
                 target_mp4.unlink(missing_ok=True)
+                target_web_mp4.unlink(missing_ok=True)
                 target_poster.unlink(missing_ok=True)
                 continue
 
             target_width, target_height = _resolve_target_dimensions(
                 frames, width, height
             )
+            web_dims = web_playback_dimensions(target_width, target_height)
             fingerprint = stream_fingerprint(
                 frames,
                 fps=fps,
@@ -494,6 +628,34 @@ def build_timelapses(
                 and target_mp4.is_file()
                 and target_poster.is_file()
             ):
+                if web_dims is not None and not target_web_mp4.is_file():
+                    web_paths: list[Path] = []
+                    for frame in frames:
+                        try:
+                            web_paths.append(
+                                _prepare_timelapse_frame(
+                                    frame,
+                                    display_map=display_map,
+                                    fallback_root=fallback_root,
+                                    target_width=web_dims[0],
+                                    target_height=web_dims[1],
+                                )
+                            )
+                        except OSError:
+                            continue
+                    if len(web_paths) >= 2:
+                        encode_video(
+                            web_paths,
+                            target_web_mp4,
+                            fps=fps,
+                            width=web_dims[0],
+                            height=web_dims[1],
+                            crf=crf,
+                            ffmpeg_bin=ffmpeg_bin,
+                            web_safe=True,
+                        )
+                elif web_dims is None:
+                    target_web_mp4.unlink(missing_ok=True)
                 streams_out.append(previous)
                 continue
 
@@ -518,6 +680,7 @@ def build_timelapses(
 
             if len(valid_frames) < 2:
                 target_mp4.unlink(missing_ok=True)
+                target_web_mp4.unlink(missing_ok=True)
                 target_poster.unlink(missing_ok=True)
                 continue
 
@@ -530,6 +693,29 @@ def build_timelapses(
                 crf=crf,
                 ffmpeg_bin=ffmpeg_bin,
             )
+            if web_dims is not None:
+                web_paths = [
+                    _prepare_timelapse_frame(
+                        frame,
+                        display_map=display_map,
+                        fallback_root=fallback_root,
+                        target_width=web_dims[0],
+                        target_height=web_dims[1],
+                    )
+                    for frame in valid_frames
+                ]
+                encode_video(
+                    web_paths,
+                    target_web_mp4,
+                    fps=fps,
+                    width=web_dims[0],
+                    height=web_dims[1],
+                    crf=crf,
+                    ffmpeg_bin=ffmpeg_bin,
+                    web_safe=True,
+                )
+            else:
+                target_web_mp4.unlink(missing_ok=True)
             render_jpeg(
                 frame_paths[0],
                 target_poster,

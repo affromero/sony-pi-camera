@@ -521,8 +521,8 @@ export function mountTimelapse(section, { onUnauthorized } = {}) {
     const media = resolveMedia(stream);
     if (!stream || !media) return;
     const useVideoDims = video.readyState >= 1 && video.videoWidth > 0 && video.videoHeight > 0;
-    const w = (useVideoDims ? video.videoWidth : 0) || media.width || 0;
-    const h = (useVideoDims ? video.videoHeight : 0) || media.height || 0;
+    const w = media.width || (useVideoDims ? video.videoWidth : 0) || 0;
+    const h = media.height || (useVideoDims ? video.videoHeight : 0) || 0;
     const resText = w > 0 && h > 0 ? ` (${w} × ${h})` : '';
     if (media.isFlow) {
       const pathPart = media.isClean ? 'flow-clean' : 'flow';
