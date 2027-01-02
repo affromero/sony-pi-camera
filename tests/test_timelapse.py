@@ -224,3 +224,53 @@ class TimelapseTest(unittest.TestCase):
             self.assertTrue(concat_contents)
             self.assertIn(str(p1.resolve()), concat_contents[0])
             self.assertNotIn(str(cache.resolve()), concat_contents[0])
+            # A browser-safe 2048px web playback copy is also generated from
+            # the display proxy cache so hardware decoders play cleanly.
+            self.assertTrue((output / "sun-web.mp4").is_file())
+            self.assertTrue((output / "all-web.mp4").is_file())
+            self.assertGreaterEqual(len(concat_contents), 2)
+            self.assertIn(str(cache / "display"), concat_contents[1])
+
+    def test_web_playback_dimensions_and_ffmpeg_profile(self):
+        self.assertIsNone(timelapse.web_playback_dimensions(1920, 1280))
+        self.assertIsNone(timelapse.web_playback_dimensions(2048, 1366))
+        self.assertEqual(
+            timelapse.web_playback_dimensions(6000, 4000), (2048, 1366)
+        )
+        self.assertEqual(
+            timelapse.web_playback_dimensions(4000, 6000), (1366, 2048)
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            frame = root / "frame.jpg"
+            make_jpeg(frame, (128, 96))
+            out = root / "sun-web.mp4"
+            recorded: list[list[str]] = []
+
+            def fake_run(cmd, **_kwargs):
+                recorded.append(cmd)
+                Path(cmd[-1]).write_bytes(b"web-mp4")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            with mock.patch.object(
+                timelapse.subprocess, "run", side_effect=fake_run
+            ):
+                timelapse.encode_video(
+                    [frame, frame],
+                    out,
+                    fps=4,
+                    width=2048,
+                    height=1366,
+                    crf=20,
+                    ffmpeg_bin="ffmpeg",
+                    web_safe=True,
+                )
+
+            self.assertEqual(len(recorded), 1)
+            cmd = recorded[0]
+            self.assertEqual(cmd[cmd.index("-profile:v") + 1], "high")
+            self.assertEqual(cmd[cmd.index("-level:v") + 1], "5.0")
+            self.assertEqual(cmd[cmd.index("-color_range") + 1], "tv")
+            self.assertEqual(cmd[cmd.index("-colorspace") + 1], "bt709")
+            self.assertIn("out_range=tv", cmd[cmd.index("-vf") + 1])

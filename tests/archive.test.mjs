@@ -738,3 +738,86 @@ test('photo routes expose hasClean and serve clean SD, HD, and depth variants wi
   const missingCleanDepth = await call(port, `/api/depth/${encodeURIComponent(photoB)}?clean=1`, { host: 'camera.example.test', cookie: login.cookie });
   assert.equal(missingCleanDepth.status, 404);
 });
+
+test('timelapse streams web playback copy inline while preserving full-res MP4 for download', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'sony-camera-web-playback-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const timelapseDir = join(root, 'timelapse');
+  await mkdir(timelapseDir, { recursive: true });
+
+  await writeFile(join(timelapseDir, 'all.mp4'), 'full-res-6000x4000-master');
+  await writeFile(join(timelapseDir, 'all-web.mp4'), 'web-2048-copy');
+  await writeFile(join(timelapseDir, 'all-clean.mp4'), 'full-res-clean-master');
+  await writeFile(join(timelapseDir, 'all-clean-web.mp4'), 'web-clean-copy');
+  await writeFile(join(timelapseDir, 'manifest.json'), JSON.stringify({
+    updatedAt: 1798898213,
+    streams: [{
+      id: 'all',
+      label: 'All scheduled',
+      frames: 10,
+      fps: 4,
+      width: 6000,
+      height: 4000,
+      duration: 2.5,
+      bytes: 25,
+      from: 1796507356,
+      to: 1797284987,
+      timestamps: [1796507356, 1797284987],
+      fingerprint: 'abcdef123456',
+    }],
+  }));
+  await writeFile(join(timelapseDir, 'clean-manifest.json'), JSON.stringify({
+    updatedAt: 1798898213,
+    streams: [{
+      id: 'all',
+      label: 'All scheduled',
+      frames: 10,
+      fps: 4,
+      width: 6000,
+      height: 4000,
+      duration: 2.5,
+      bytes: 21,
+      from: 1796507356,
+      to: 1797284987,
+      timestamps: [1796507356, 1797284987],
+      fingerprint: 'fedcba654321',
+      model: 'sam3.1',
+    }],
+  }));
+
+  const archive = createArchive({ timelapseDir });
+  const camera = createCamera({ port: 9, cameraToken: 'token', archive });
+  const lanNetwork = new BlockList();
+  lanNetwork.addSubnet('127.0.0.1', 32, 'ipv4');
+  const lan = await createViewer({
+    origin: 'http://livecamera.local',
+    mode: 'lan',
+    lanNetwork,
+    lanAddress: '127.0.0.1',
+    camera,
+  });
+  t.after(() => lan.close());
+  const port = await listen(lan);
+
+  const manifestRes = await call(port, '/timelapse');
+  assert.equal(manifestRes.status, 200);
+  assert.equal(manifestRes.data.streams[0].bytes, 'web-2048-copy'.length);
+  assert.equal(manifestRes.data.streams[0].width, 6000);
+  assert.equal(manifestRes.data.streams[0].clean.bytes, 'web-clean-copy'.length);
+
+  const inlineRaw = await call(port, '/timelapse/all');
+  assert.equal(inlineRaw.status, 200);
+  assert.equal(inlineRaw.data.toString(), 'web-2048-copy');
+
+  const downloadRaw = await call(port, '/timelapse/all/download');
+  assert.equal(downloadRaw.status, 200);
+  assert.equal(downloadRaw.data.toString(), 'full-res-6000x4000-master');
+
+  const inlineClean = await call(port, '/timelapse/all/clean');
+  assert.equal(inlineClean.status, 200);
+  assert.equal(inlineClean.data.toString(), 'web-clean-copy');
+
+  const downloadClean = await call(port, '/timelapse/all/clean/download');
+  assert.equal(downloadClean.status, 200);
+  assert.equal(downloadClean.data.toString(), 'full-res-clean-master');
+});
